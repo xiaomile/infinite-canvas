@@ -431,6 +431,157 @@ return await generateImage({
   request,
 });`,
         },
+        {
+            label: i18n.t("modelPlugin.templates.agnesImage"),
+            script: `/**
+ * 拓全Gen（image_server.py）Agnes 生图对接。
+ * 参考图为空走 text-to-image，否则走 image-to-image。
+ * USE_BACKGROUND_JOB = true（默认）时走服务器后台任务系统 /api/jobs：
+ *   提交后立即返回 job_id，服务器侧生成并自动入库（历史 + 积分），画布只轮询进度，
+ *   不受画布与服务器之间的请求超时限制，推荐公网/反代部署使用；
+ *   此时 PERSIST_TO_SERVER 被忽略（服务器始终入库）。
+ * USE_BACKGROUND_JOB = false 时走同步接口 /proxy/agnes/generate-image，
+ *   并按 PERSIST_TO_SERVER 决定是否调用 /images/save 入库。
+ * 使用前修改下方 SERVER_* 常量为服务器约定的账号与模型组；渠道 baseUrl 填生图服务器地址（如 http://192.168.1.10:8000）。
+ * @param {string} prompt
+ * @param {string[]} images - 参考图 data URL；空为文生图
+ * @param {object} params
+ * @param {string} params.size - 如 "1024x1024" 或 "16:9"；映射为 aspectRatio
+ * @param {string} params.resolution - "1k" | "2k" | "4k" | "auto"；映射为 imageConfig.imageSize
+ * @param {number} params.count - 生成数量（服务器每次返回一张，脚本循环调用）
+ * @param {string} model - 服务器侧模型名，如 "拓全快速生成2.5-flash"
+ * @param {string} baseUrl - 生图服务器地址
+ * @param {function} request
+ * @returns {Promise<string[]>} 图片 data URL 或服务器 URL
+ */
+const SERVER_USER = "canvas";
+const SERVER_BRAND = "canvas";
+const SERVER_MODELGROUP = "agnes";
+const SERVER_MENU = "infinite-canvas";
+const PERSIST_TO_SERVER = true;
+const USE_BACKGROUND_JOB = true;
+
+function gcd(a, b) {
+  return b ? gcd(b, a % b) : a;
+}
+
+function aspectRatio(size) {
+  if (!size || size === "auto") return "1:1";
+  const pixels = size.match(/^(\\d+)x(\\d+)$/);
+  if (pixels) {
+    const width = Number(pixels[1]);
+    const height = Number(pixels[2]);
+    const divisor = gcd(width, height);
+    return \`\${width / divisor}:\${height / divisor}\`;
+  }
+  return size.includes(":") ? size : "1:1";
+}
+
+function splitDataUrl(dataUrl) {
+  const match = dataUrl.match(/^data:([^;]+);base64,(.*)$/);
+  if (!match) throw new Error("参考图必须是 data URL");
+  return { mimeType: match[1], data: match[2] };
+}
+
+const inputImageKeys = images.map((_, idx) => \`inputImages_\${idx}\`);
+
+async function saveToServer(dataUrl) {
+  const form = new FormData();
+  form.set("username", SERVER_USER);
+  form.set("menu", SERVER_MENU);
+  form.set("brand", SERVER_BRAND);
+  form.set("prompt", prompt);
+  form.set("modelname", model);
+  form.set("config", JSON.stringify({ imageConfig: { aspectRatio: aspectRatio(params.size) } }));
+  form.append("image", await (await fetch(dataUrl)).blob(), "image.png");
+  if (inputImageKeys.length > 0) {
+    for (let idx = 0; idx < images.length; idx++) {
+      form.append(inputImageKeys[idx], await (await fetch(images[idx])).blob(), \`\${inputImageKeys[idx]}.png\`);
+    }
+    form.set("inputimagelist", JSON.stringify(inputImageKeys));
+  }
+  const saved = await request({
+    method: "post",
+    url: \`\${baseUrl}/images/save\`,
+    data: form,
+  });
+  if (!saved.success) throw new Error(saved.message || "保存到服务器失败");
+  return \`\${baseUrl}\${saved.url}\`;
+}
+
+const imageSize = params.resolution && params.resolution !== "auto" ? params.resolution.toUpperCase() : "2K";
+const count = Math.max(1, Number(params.count) || 1);
+const body = {
+  mode: images.length > 0 ? "image-to-image" : "text-to-image",
+  prompt: prompt,
+  model: model,
+  username: SERVER_USER,
+  brand: SERVER_BRAND,
+  modelgroup: SERVER_MODELGROUP,
+  model_type: "image",
+  config: { n: 1, imageConfig: { imageSize: imageSize, aspectRatio: aspectRatio(params.size) } },
+};
+if (images.length > 0) {
+  body.images = images.map(splitDataUrl);
+}
+
+// 后台任务模式：提交 /api/jobs，服务器生成并自动入库，画布轮询进度后取结果 URL
+if (USE_BACKGROUND_JOB) {
+  const urls = [];
+  for (let i = 0; i < count; i++) {
+    const created = await request({
+      method: "post",
+      url: \`\${baseUrl}/api/jobs\`,
+      headers: { "Content-Type": "application/json" },
+      data: {
+        target: SERVER_MODELGROUP,
+        payload: body,
+        save_meta: {
+          username: SERVER_USER,
+          brand: SERVER_BRAND,
+          menu: SERVER_MENU,
+          prompt: prompt,
+          config: body.config,
+          modelname: model,
+          modelgroup: SERVER_MODELGROUP,
+          model_type: "image",
+          inputimage_base64: Object.fromEntries(images.map((img, idx) => [inputImageKeys[idx], splitDataUrl(img).data])),
+          inputimagelist: inputImageKeys,
+        },
+      },
+    });
+    if (!created.success) throw new Error(created.message || "后台任务提交失败");
+    const finished = await poll(
+      async () => request({ method: "get", url: \`\${baseUrl}/api/jobs/\${created.job_id}\` }),
+      (state) => {
+        if (!state.success && state.message) throw new Error(state.message);
+        const job = state.job;
+        if (!job) return null;
+        if (job.status === "failed") throw new Error(job.error || job.message || "生成失败");
+        return job.status === "success" && job.result ? job : null;
+      },
+      { intervalMs: 3000, timeoutMs: 600000 },
+    );
+    urls.push(\`\${baseUrl}\${finished.result.image_url}\`);
+  }
+  return urls;
+}
+
+const urls = [];
+for (let i = 0; i < count; i++) {
+  const data = await request({
+    method: "post",
+    url: \`\${baseUrl}/proxy/agnes/generate-image\`,
+    headers: { "Content-Type": "application/json" },
+    data: body,
+  });
+  if (!data.success) throw new Error(data.message || "生成失败");
+  const dataUrl = data.data.image ? \`data:image/png;base64,\${data.data.image}\` : data.data.url;
+  urls.push(PERSIST_TO_SERVER ? await saveToServer(dataUrl) : dataUrl);
+}
+return urls;
+`,
+        },
     ],
     video: [
         {
@@ -713,6 +864,135 @@ return await generateVideo({
   request,
   poll,
 });`,
+        },
+        {
+            label: i18n.t("modelPlugin.templates.agnesVideo"),
+            script: `/**
+ * 拓全Gen（image_server.py）Agnes 视频对接。
+ * USE_BACKGROUND_JOB = true（默认）时走服务器后台任务系统 /api/jobs：
+ *   服务器侧负责提交、轮询上游、下载入库（历史 + 积分），画布只轮询任务进度，
+ *   画布与服务器之间没有长请求，推荐公网/反代部署使用。
+ * USE_BACKGROUND_JOB = false 时画布自己提交 /proxy/agnes/generate-video 并轮询 query-video。
+ * 参考图为空走文生视频；有参考图时先经服务器 /images/save 换取 URL 再走图生视频
+ * （注意：上游 Agnes 需能访问该服务器地址，内网部署时图生视频不可用时请改用文生视频）。
+ * 使用前修改下方 SERVER_* 常量；渠道 baseUrl 填生图服务器地址。
+ * @param {string} prompt
+ * @param {string[]} images - 首帧参考图 data URL；空为文生视频
+ * @param {object} params
+ * @param {string|number} params.seconds - 时长（秒），30 帧每秒，最长 90 帧
+ * @param {string} params.size - 如 "1280x720"
+ * @param {string} model - 服务器侧模型名，如 "agnes-video-v2.0"
+ * @param {string} baseUrl - 生图服务器地址
+ * @param {function} request
+ * @param {function} poll
+ * @returns {Promise<{url: string}>}
+ */
+const SERVER_USER = "canvas";
+const SERVER_BRAND = "canvas";
+const SERVER_MODELGROUP = "agnes";
+const SERVER_MENU = "infinite-canvas";
+const USE_BACKGROUND_JOB = true;
+
+function parseSize(size) {
+  const pixels = String(size || "").match(/^(\\d+)x(\\d+)$/);
+  return pixels ? { width: Number(pixels[1]), height: Number(pixels[2]) } : { width: 1280, height: 720 };
+}
+
+const size = parseSize(params.size);
+const seconds = Number(params.seconds) || 5;
+const videoModel = model || "agnes-video-v2.0";
+const body = {
+  prompt: prompt,
+  model: videoModel,
+  username: SERVER_USER,
+  brand: SERVER_BRAND,
+  modelgroup: SERVER_MODELGROUP,
+  model_type: "video",
+  width: size.width,
+  height: size.height,
+  num_frames: Math.min(Math.floor(seconds * 30), 90),
+  frame_rate: 30,
+};
+
+if (images.length > 0) {
+  const form = new FormData();
+  form.set("username", SERVER_USER);
+  form.set("menu", SERVER_MENU);
+  form.set("brand", SERVER_BRAND);
+  form.set("prompt", prompt);
+  form.set("modelname", videoModel);
+  form.append("image", await (await fetch(images[0])).blob(), "first.png");
+  const saved = await request({
+    method: "post",
+    url: \`\${baseUrl}/images/save\`,
+    data: form,
+  });
+  if (!saved.success) throw new Error(saved.message || "参考图上传失败");
+  body.image_url = \`\${baseUrl}\${saved.url}\`;
+}
+
+// 后台任务模式：服务器侧提交上游 + 轮询 + 下载入库，画布只轮询 /api/jobs 进度
+if (USE_BACKGROUND_JOB) {
+  const created = await request({
+    method: "post",
+    url: \`\${baseUrl}/api/jobs\`,
+    headers: { "Content-Type": "application/json" },
+    data: {
+      target: SERVER_MODELGROUP,
+      payload: {
+        mode: images.length > 0 ? "image-to-video" : "text-to-video",
+        request: body,
+      },
+      save_meta: {
+        username: SERVER_USER,
+        brand: SERVER_BRAND,
+        menu: SERVER_MENU,
+        prompt: prompt,
+        config: JSON.stringify({ width: size.width, height: size.height, num_frames: body.num_frames, frame_rate: body.frame_rate }),
+        modelname: videoModel,
+        modelgroup: SERVER_MODELGROUP,
+        model_type: "video",
+      },
+    },
+  });
+  if (!created.success) throw new Error(created.message || "后台任务提交失败");
+  const finished = await poll(
+    async () => request({ method: "get", url: \`\${baseUrl}/api/jobs/\${created.job_id}\` }),
+    (state) => {
+      if (!state.success && state.message) throw new Error(state.message);
+      const job = state.job;
+      if (!job) return null;
+      if (job.status === "failed") throw new Error(job.error || job.message || "视频生成失败");
+      return job.status === "success" && job.result ? job : null;
+    },
+    { intervalMs: 5000, timeoutMs: 960000 },
+  );
+  return { url: \`\${baseUrl}\${finished.result.video_url}\` };
+}
+
+const task = await request({
+  method: "post",
+  url: \`\${baseUrl}/proxy/agnes/generate-video\`,
+  headers: { "Content-Type": "application/json" },
+  data: body,
+});
+const taskId = task.task_id || task.id;
+if (!taskId) throw new Error(task.message || "视频任务提交失败");
+
+return await poll(
+  async () => request({
+    method: "post",
+    url: \`\${baseUrl}/proxy/agnes/query-video\`,
+    headers: { "Content-Type": "application/json" },
+    data: { task_id: taskId, username: SERVER_USER, brand: SERVER_BRAND, modelgroup: SERVER_MODELGROUP, model_type: "video" },
+  }),
+  (state) => {
+    if (state.status === "failed") throw new Error(state.error_message || "视频生成失败");
+    return state.status === "completed" && state.video_url ? { url: state.video_url } : null;
+  },
+  { intervalMs: 5000, timeoutMs: 600000 },
+);
+`,
         },
     ],
     audio: [
