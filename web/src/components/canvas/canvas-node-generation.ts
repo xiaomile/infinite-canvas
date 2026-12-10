@@ -6,6 +6,8 @@ import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 import { getGenerationResourceNodes, getGroupResourceNodes } from "@/lib/canvas/canvas-resource-references";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
+import { CONFIG_REFERENCE_PATTERN, readCanvasListData, resolveListField, type CanvasListData, type ListRowContext } from "./canvas-list-references";
+export type { ListRowContext } from "./canvas-list-references";
 
 export type NodeGenerationContext = {
     prompt: string;
@@ -20,7 +22,8 @@ export type NodeGenerationContext = {
 
 type NodeGenerationResourceInput = {
     nodeId: string;
-    type: "text" | "image" | "video" | "audio";
+    type: "text" | "image" | "video" | "audio" | "list";
+    listData?: CanvasListData;
     title: string;
     text?: string;
     image?: ReferenceImage;
@@ -37,14 +40,20 @@ type NodeGenerationGroupInput = {
 
 export type NodeGenerationInput = NodeGenerationResourceInput | NodeGenerationGroupInput;
 
-export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string): NodeGenerationContext {
+export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string, rowContext?: ListRowContext): NodeGenerationContext {
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections);
     const sourceNode = nodes.find((node) => node.id === nodeId);
     if (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
-        return buildComposerGenerationContext(inputs, prompt);
+        return buildComposerGenerationContext(inputs, prompt, rowContext);
     }
 
-    const resourceInputs = flattenGenerationInputs(inputs);
+    const resourceInputs = flattenGenerationInputs(inputs).map((input) => resolveListInput(input, rowContext));
+    const inputByNodeId = new Map(resourceInputs.map((input) => [input.nodeId, input]));
+    prompt = prompt.replace(CONFIG_REFERENCE_PATTERN, (token, _nodeReference: string | undefined, listNodeId: string | undefined, encodedField: string) => {
+        if (!listNodeId) return token;
+        const input = inputByNodeId.get(listNodeId);
+        return resolveListField(listNodeId, decodeURIComponent(encodedField), input?.type === "list" ? input.listData?.columns || [] : [], rowContext);
+    });
     let textIndex = 0;
     const upstreamText = resourceInputs.flatMap((input) => (input.text ? [textBlock(generationLabel("text", textIndex++), input.text)] : [])).join("\n\n");
     const referenceImages = resourceInputs.map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image));
@@ -56,15 +65,15 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
         referenceImages,
         referenceVideos,
         referenceAudios,
-        textCount: resourceInputs.filter((input) => input.type === "text").length,
+        textCount: resourceInputs.filter((input) => input.type === "text" || input.type === "list").length,
         imageCount: referenceImages.length,
         videoCount: referenceVideos.length,
         audioCount: referenceAudios.length,
     };
 }
 
-function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: string): NodeGenerationContext {
-    const inputByNodeId = new Map(inputs.map((input) => [input.nodeId, input]));
+function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: string, rowContext?: ListRowContext): NodeGenerationContext {
+    const inputByNodeId = new Map([...inputs, ...flattenGenerationInputs(inputs)].map((input) => [input.nodeId, input]));
     const selectedInputs: NodeGenerationResourceInput[] = [];
     const labelByNodeId = new Map<string, string>();
     const textBlocks: string[] = [];
@@ -73,21 +82,30 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
     let lastIndex = 0;
     let nextPrompt = "";
 
-    for (const match of prompt.matchAll(/@\[node:([^\]]+)\]/g)) {
+    for (const match of prompt.matchAll(CONFIG_REFERENCE_PATTERN)) {
         if (match.index === undefined) continue;
         hasToken = true;
         nextPrompt += prompt.slice(lastIndex, match.index);
+        if (match[2]) {
+            const field = decodeURIComponent(match[3]);
+            const input = inputByNodeId.get(match[2]);
+            nextPrompt += resolveListField(match[2], field, input?.type === "list" ? input.listData?.columns || [] : [], rowContext);
+            lastIndex = match.index + match[0].length;
+            continue;
+        }
         const input = inputByNodeId.get(match[1]);
         if (input) {
-            const labels = flattenGenerationInputs([input]).map((resource) => {
+            const labels = flattenGenerationInputs([input]).map((source) => {
+                const resource = resolveListInput(source, rowContext);
                 let label = labelByNodeId.get(resource.nodeId);
                 if (!label) {
-                    label = generationLabel(resource.type, counts[resource.type]++);
+                    const type = resource.type === "list" ? "text" : resource.type;
+                    label = generationLabel(type, counts[type]++);
                     labelByNodeId.set(resource.nodeId, label);
-                    if (resource.type === "text") textBlocks.push(textBlock(label, resource.text || ""));
+                    if ((resource.type === "text" || resource.type === "list")) textBlocks.push(textBlock(label, resource.text || ""));
                     else selectedInputs.push(resource);
                 }
-                return resource.type === "text" ? `【${label}】` : label;
+                return (resource.type === "text" || resource.type === "list") ? `【${label}】` : label;
             });
             nextPrompt += labels.join("、");
         }
@@ -140,7 +158,15 @@ function flattenGenerationInputs(inputs: NodeGenerationInput[]) {
     return [...new Map(resources.map((input) => [input.nodeId, input])).values()];
 }
 
+function resolveListInput(input: NodeGenerationResourceInput, rowContext?: ListRowContext): NodeGenerationResourceInput {
+    if (input.type !== "list") return input;
+    if (!input.listData) throw new Error(i18n.t("canvas.composer.listDataMissing", { defaultValue: "列表数据不存在" }));
+    if (rowContext && rowContext.listNodeId !== input.nodeId) throw new Error(i18n.t("canvas.composer.listContextMismatch", { defaultValue: "列表引用与当前行所属列表不一致" }));
+    return { ...input, text: JSON.stringify(rowContext ? rowContext.values : input.listData.rows.map((row) => row.values)) };
+}
+
 function readNodeGenerationResource(node: CanvasNodeData): NodeGenerationResourceInput[] {
+    if (node.type === "list") return [{ nodeId: node.id, type: "list", title: node.title, listData: readCanvasListData(node) }];
     const image = readReferenceImage(node);
     if (image) return [{ nodeId: node.id, type: "image", title: node.title, image }];
     const video = readReferenceVideo(node);

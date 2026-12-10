@@ -2,6 +2,9 @@ import axios, { type AxiosRequestConfig } from "axios";
 
 import i18n from "@/i18n";
 import { buildApiUrl, withLocalProxy, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { useUserStore, type ServerAccount } from "@/stores/use-user-store";
+import { requireBrandSession, type BrandContext } from "./brand-profile";
+import { normalizeServerUrl } from "./server-auth";
 
 type RequestOptions = { signal?: AbortSignal };
 
@@ -29,6 +32,8 @@ export type RunPluginArgs = {
     audios?: File[];
     messages?: unknown[];
     params?: Record<string, unknown>;
+    brandContext?: BrandContext;
+    brandAccount?: ServerAccount | null;
     signal?: AbortSignal;
     onDelta?: (text: string) => void;
 };
@@ -106,14 +111,30 @@ function createPoll(signal?: AbortSignal) {
     };
 }
 
+export function requireBrandJobSession(config: AiConfig, script: string, account?: ServerAccount | null) {
+    if (!isBrandJobScript(script)) throw new Error("当前模型脚本不支持品牌档案，请使用内置拓全Gen Agnes 后台任务模板");
+    const session = requireBrandSession();
+    if (useUserStore.getState().serverAccount !== account) throw new Error("拓全Gen账号已变更，请重新确认品牌档案");
+    if (session.serverUrl !== normalizeServerUrl(config.baseUrl)) throw new Error("使用品牌档案时，模型渠道地址必须与拓全Gen登录地址一致");
+    return session;
+}
+
 /**
  * Run a user-authored model call script. Locals are injected (see PLUGIN_VARIABLES); templates wrap them in an async function.
  * The script still runs as an async function body and must `return` the result.
  */
 export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<T> {
-    const { config } = args;
+    const { config, brandContext } = args;
+    const account = useUserStore.getState().serverAccount;
+    if (brandContext && args.capability !== "image") throw new Error("品牌档案仅支持画布生图");
+    const brandSession = brandContext ? requireBrandJobSession(config, args.script, args.brandAccount) : null;
     const http = createPluginHttp(config, { signal: args.signal });
-    const request = createPluginRequest(config, { signal: args.signal });
+    const request = brandSession
+        ? async (requestConfig: AxiosRequestConfig & { url: string }) => {
+              const { data } = await axios.request({ ...requestConfig, headers: { ...requestConfig.headers, ...brandSession.headers }, signal: args.signal });
+              return data;
+          }
+        : createPluginRequest(config, { signal: args.signal });
     const poll = createPoll(args.signal);
     const runner = new Function(
         "prompt",
@@ -133,6 +154,8 @@ export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<
         "sleep",
         "signal",
         "onDelta",
+        "account",
+        "brandContext",
         `"use strict"; return (async () => {\n${args.script}\n})();`,
     ) as (...fnArgs: unknown[]) => Promise<T>;
     try {
@@ -144,7 +167,7 @@ export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<
             args.messages || [],
             args.params || {},
             config.model,
-            config.baseUrl,
+            brandSession?.serverUrl ?? config.baseUrl,
             config.apiKey,
             config.systemPrompt || "",
             config.reasoningEffort,
@@ -154,10 +177,18 @@ export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<
             (ms: number) => sleep(ms, args.signal),
             args.signal,
             args.onDelta,
+            account,
+            brandContext,
         );
     } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") throw error;
         if (axios.isCancel(error)) throw error;
+        if (brandSession && axios.isAxiosError<{ message?: string; detail?: string }>(error)) {
+            const status = error.response?.status;
+            if (status === 401) throw new Error("品牌档案登录凭据已失效，请重新登录拓全Gen");
+            const details = error.response?.data;
+            throw new Error(details?.message || (typeof details?.detail === "string" && details.detail) || "品牌任务请求失败，请确认档案版本、样板及账号权限");
+        }
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(i18n.t("modelPlugin.executionFailed", { message }));
     }
@@ -185,6 +216,7 @@ export function getPluginVariables(): PluginVariable[] {
         { name: "sleep", type: "function", desc: i18n.t("modelPlugin.variables.sleep") },
         { name: "signal", type: "AbortSignal", desc: i18n.t("modelPlugin.variables.signal") },
         { name: "onDelta", type: "function", desc: i18n.t("modelPlugin.variables.onDelta"), capabilities: ["text"] },
+        { name: "account", type: "object | null", desc: i18n.t("modelPlugin.variables.account") },
     ];
 }
 
@@ -221,7 +253,11 @@ export function getPluginAuthoringPrompt(capability: ModelCapability, modelName:
     return lines.join("\n");
 }
 
-export type PluginTemplate = { label: string; script: string };
+export type PluginTemplate = { label: string; script: string; brandJob?: true };
+
+export function isBrandJobScript(script: string) {
+    return getPluginTemplates().image.some((template) => template.brandJob && template.script.trim() === script.trim());
+}
 
 export function getPluginTemplates(): Record<ModelCapability, PluginTemplate[]> {
     return {
@@ -433,6 +469,7 @@ return await generateImage({
         },
         {
             label: i18n.t("modelPlugin.templates.agnesImage"),
+            brandJob: true,
             script: `/**
  * 拓全Gen（image_server.py）Agnes 生图对接。
  * 参考图为空走 text-to-image，否则走 image-to-image。
@@ -442,7 +479,8 @@ return await generateImage({
  *   此时 PERSIST_TO_SERVER 被忽略（服务器始终入库）。
  * USE_BACKGROUND_JOB = false 时走同步接口 /proxy/agnes/generate-image，
  *   并按 PERSIST_TO_SERVER 决定是否调用 /images/save 入库。
- * 使用前修改下方 SERVER_* 常量为服务器约定的账号与模型组；渠道 baseUrl 填生图服务器地址（如 http://192.168.1.10:8000）。
+ * 账号取自画布右上角登录的拓全Gen账号（服务器按该账号扣积分），未登录时脚本直接报错；
+ * 渠道 baseUrl 填生图服务器地址（如 http://192.168.1.10:8000）。
  * @param {string} prompt
  * @param {string[]} images - 参考图 data URL；空为文生图
  * @param {object} params
@@ -452,10 +490,12 @@ return await generateImage({
  * @param {string} model - 服务器侧模型名，如 "拓全快速生成2.5-flash"
  * @param {string} baseUrl - 生图服务器地址
  * @param {function} request
- * @returns {Promise<string[]>} 图片 data URL 或服务器 URL
+ * @param {object|null} account - 画布登录的拓全Gen账号 { serverUrl, username, realname, role, brand }
+ * @returns {Promise<object[]>} 图片列表，每项 { url, generationId? }，generationId 对应服务器 generation_history 记录
  */
-const SERVER_USER = "canvas";
-const SERVER_BRAND = "canvas";
+if (!account) throw new Error("尚未登录拓全Gen账号，请先在页面右上角登录");
+const SERVER_USER = account.username;
+const SERVER_BRAND = account.brand || "canvas";
 const SERVER_MODELGROUP = "agnes";
 const SERVER_MENU = "infinite-canvas";
 const PERSIST_TO_SERVER = true;
@@ -506,7 +546,7 @@ async function saveToServer(dataUrl) {
     data: form,
   });
   if (!saved.success) throw new Error(saved.message || "保存到服务器失败");
-  return \`\${baseUrl}\${saved.url}\`;
+  return { url: \`\${baseUrl}\${saved.url}\`, generationId: saved.generation_id != null ? String(saved.generation_id) : undefined };
 }
 
 const imageSize = params.resolution && params.resolution !== "auto" ? params.resolution.toUpperCase() : "2K";
@@ -535,7 +575,7 @@ if (USE_BACKGROUND_JOB) {
       headers: { "Content-Type": "application/json" },
       data: {
         target: SERVER_MODELGROUP,
-        payload: body,
+        payload: brandContext ? { ...body, brandContext } : body,
         save_meta: {
           username: SERVER_USER,
           brand: SERVER_BRAND,
@@ -551,6 +591,7 @@ if (USE_BACKGROUND_JOB) {
       },
     });
     if (!created.success) throw new Error(created.message || "后台任务提交失败");
+    if (brandContext && !created.job_id) throw new Error("品牌任务没有返回任务 ID");
     const finished = await poll(
       async () => request({ method: "get", url: \`\${baseUrl}/api/jobs/\${created.job_id}\` }),
       (state) => {
@@ -562,7 +603,11 @@ if (USE_BACKGROUND_JOB) {
       },
       { intervalMs: 3000, timeoutMs: 600000 },
     );
-    urls.push(\`\${baseUrl}\${finished.result.image_url}\`);
+    if (brandContext && finished.result.generation_id == null) throw new Error("品牌任务没有返回可追溯的生成记录");
+    urls.push({
+      url: \`\${baseUrl}\${finished.result.image_url}\`,
+      generationId: finished.result.generation_id != null ? String(finished.result.generation_id) : undefined,
+    });
   }
   return urls;
 }
@@ -577,7 +622,8 @@ for (let i = 0; i < count; i++) {
   });
   if (!data.success) throw new Error(data.message || "生成失败");
   const dataUrl = data.data.image ? \`data:image/png;base64,\${data.data.image}\` : data.data.url;
-  urls.push(PERSIST_TO_SERVER ? await saveToServer(dataUrl) : dataUrl);
+  const generationId = data.data.generation_id != null ? String(data.data.generation_id) : undefined;
+  urls.push(PERSIST_TO_SERVER ? await saveToServer(dataUrl) : { url: dataUrl, generationId });
 }
 return urls;
 `,
@@ -875,7 +921,8 @@ return await generateVideo({
  * USE_BACKGROUND_JOB = false 时画布自己提交 /proxy/agnes/generate-video 并轮询 query-video。
  * 参考图为空走文生视频；有参考图时先经服务器 /images/save 换取 URL 再走图生视频
  * （注意：上游 Agnes 需能访问该服务器地址，内网部署时图生视频不可用时请改用文生视频）。
- * 使用前修改下方 SERVER_* 常量；渠道 baseUrl 填生图服务器地址。
+ * 账号取自画布右上角登录的拓全Gen账号（服务器按该账号扣积分），未登录时脚本直接报错；
+ * 渠道 baseUrl 填生图服务器地址。
  * @param {string} prompt
  * @param {string[]} images - 首帧参考图 data URL；空为文生视频
  * @param {object} params
@@ -885,10 +932,12 @@ return await generateVideo({
  * @param {string} baseUrl - 生图服务器地址
  * @param {function} request
  * @param {function} poll
+ * @param {object|null} account - 画布登录的拓全Gen账号 { serverUrl, username, realname, role, brand }
  * @returns {Promise<{url: string}>}
  */
-const SERVER_USER = "canvas";
-const SERVER_BRAND = "canvas";
+if (!account) throw new Error("尚未登录拓全Gen账号，请先在页面右上角登录");
+const SERVER_USER = account.username;
+const SERVER_BRAND = account.brand || "canvas";
 const SERVER_MODELGROUP = "agnes";
 const SERVER_MENU = "infinite-canvas";
 const USE_BACKGROUND_JOB = true;
@@ -1252,20 +1301,25 @@ return await generateText({
 }
 
 /** Normalize whatever an image script returns into the app's generated-image shape. */
-export function normalizePluginImages(result: unknown): string[] {
+export type PluginImageResult = { dataUrl: string; generationId?: string };
+
+export function normalizePluginImages(result: unknown): PluginImageResult[] {
     const items = Array.isArray(result) ? result : [result];
-    const urls = items
+    const images = items
         .map((item) => {
-            if (typeof item === "string") return item;
+            if (typeof item === "string") return { dataUrl: item };
             if (item && typeof item === "object") {
                 const record = item as Record<string, unknown>;
-                if (typeof record.dataUrl === "string") return record.dataUrl;
-                if (typeof record.url === "string") return record.url;
-                if (typeof record.b64_json === "string") return `data:image/png;base64,${record.b64_json}`;
+                const dataUrl =
+                    typeof record.dataUrl === "string" ? record.dataUrl : typeof record.url === "string" ? record.url : typeof record.b64_json === "string" ? `data:image/png;base64,${record.b64_json}` : "";
+                if (!dataUrl) return null;
+                const rawGenerationId = record.generationId ?? record.generation_id;
+                const generationId = typeof rawGenerationId === "string" ? rawGenerationId : typeof rawGenerationId === "number" ? String(rawGenerationId) : undefined;
+                return { dataUrl, ...(generationId ? { generationId } : {}) };
             }
-            return "";
+            return null;
         })
-        .filter(Boolean);
-    if (!urls.length) throw new Error(i18n.t("modelPlugin.noImages"));
-    return urls;
+        .filter((item): item is PluginImageResult => Boolean(item));
+    if (!images.length) throw new Error(i18n.t("modelPlugin.noImages"));
+    return images;
 }

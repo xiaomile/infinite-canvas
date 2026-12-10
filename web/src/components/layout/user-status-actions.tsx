@@ -1,6 +1,7 @@
+import { useState } from "react";
 import type { CSSProperties } from "react";
 import { Tooltip } from "antd";
-import { BookOpen, Keyboard, Puzzle, Settings2 } from "lucide-react";
+import { BookOpen, CircleUserRound, Keyboard, Puzzle, Settings2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
@@ -9,6 +10,9 @@ import { changeAppLocale, type AppLocale } from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useUserStore } from "@/stores/use-user-store";
+
+import { ServerAccountModal } from "./server-account-modal";
 
 type UserStatusActionsProps = {
     showConfig?: boolean;
@@ -22,6 +26,8 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const serverAccount = useUserStore((state) => state.serverAccount);
+    const [accountModalOpen, setAccountModalOpen] = useState(false);
     const canvasTheme = canvasThemes[theme];
     const naturalIconClass = "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-stone-600 transition-colors hover:bg-black/5 hover:text-stone-950 dark:text-stone-300 dark:hover:bg-white/10 dark:hover:text-white [&_svg]:size-4";
     const iconStyle: CSSProperties | undefined = variant === "canvas" ? { color: canvasTheme.node.text } : undefined;
@@ -31,6 +37,18 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
 
     return (
         <div className="inline-flex shrink-0 items-center gap-1">
+            <Tooltip title={serverAccount ? `${serverAccount.realname || serverAccount.username} (${serverAccount.username})` : t("serverAccount.title")} mouseEnterDelay={0.2}>
+                <button
+                    type="button"
+                    className={naturalIconClass}
+                    style={iconStyle}
+                    onClick={() => setAccountModalOpen(true)}
+                    aria-label={t("serverAccount.title")}
+                    title={t("serverAccount.title")}
+                >
+                    <CircleUserRound className="size-4" />
+                </button>
+            </Tooltip>
             {onOpenPlugins ? (
                 <button type="button" className={naturalIconClass} style={iconStyle} onClick={onOpenPlugins} aria-label={t("topNav.plugins")} title={t("topNav.plugins")}>
                     <Puzzle className="size-4" />
@@ -55,6 +73,7 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
                     <Keyboard className="size-4" />
                 </button>
             ) : null}
+            <ServerAccountModal open={accountModalOpen} onClose={() => setAccountModalOpen(false)} />
         </div>
     );
 }

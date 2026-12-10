@@ -4,6 +4,8 @@ import { persist } from "zustand/middleware";
 import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
+import { CANVAS_SYNC_SERVER_URL } from "@/constant/runtime-config";
+import { USER_STORAGE_SCOPE } from "@/lib/localforage-storage";
 
 export type ApiCallFormat = "openai" | "gemini";
 export type ModelCapability = "image" | "video" | "text" | "audio";
@@ -56,6 +58,8 @@ export type AiConfig = {
     proxyUrl: string;
     nodeRegenerateBehavior: "new-node" | "overwrite";
     autoFocusOnSelect: boolean;
+    imagePlatformUrl: string;
+    videoPlatformUrl: string;
 };
 
 export type WebdavSyncConfig = {
@@ -125,6 +129,8 @@ export const defaultConfig: AiConfig = {
     proxyUrl: DEFAULT_LOCAL_PROXY_URL,
     nodeRegenerateBehavior: "new-node",
     autoFocusOnSelect: false,
+    imagePlatformUrl: "",
+    videoPlatformUrl: "",
 };
 
 export const defaultWebdavSyncConfig: WebdavSyncConfig = {
@@ -135,15 +141,27 @@ export const defaultWebdavSyncConfig: WebdavSyncConfig = {
     lastSyncedAt: "",
 };
 
+export type ServerSyncConfig = {
+    url: string;
+    lastSyncedAt: string;
+};
+
+export const defaultServerSyncConfig: ServerSyncConfig = {
+    url: CANVAS_SYNC_SERVER_URL,
+    lastSyncedAt: "",
+};
+
 type ConfigStore = {
     config: AiConfig;
     webdav: WebdavSyncConfig;
+    serverSync: ServerSyncConfig;
     isConfigOpen: boolean;
     configTab: ConfigTabKey;
     shouldPromptContinue: boolean;
     updateConfig: <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
     importChannelCredentials: (input: { baseUrl?: string | null; apiKey?: string | null }) => ChannelCredentialsImportResult;
     updateWebdavConfig: <K extends keyof WebdavSyncConfig>(key: K, value: WebdavSyncConfig[K]) => void;
+    updateServerSyncConfig: <K extends keyof ServerSyncConfig>(key: K, value: ServerSyncConfig[K]) => void;
     isAiConfigReady: (config: AiConfig, model: string) => boolean;
     openConfigDialog: (shouldPromptContinue?: boolean, tab?: ConfigTabKey) => void;
     setConfigDialogOpen: (isOpen: boolean) => void;
@@ -217,6 +235,7 @@ export const useConfigStore = create<ConfigStore>()(
         (set, get) => ({
             config: defaultConfig,
             webdav: defaultWebdavSyncConfig,
+            serverSync: defaultServerSyncConfig,
             isConfigOpen: false,
             configTab: "channels",
             shouldPromptContinue: false,
@@ -240,18 +259,26 @@ export const useConfigStore = create<ConfigStore>()(
                         [key]: value,
                     },
                 })),
+            updateServerSyncConfig: (key, value) =>
+                set((state) => ({
+                    serverSync: {
+                        ...state.serverSync,
+                        [key]: value,
+                    },
+                })),
             isAiConfigReady: (config, model) => isAiConfigReady(config, model),
             openConfigDialog: (shouldPromptContinue = false, configTab = "channels") => set({ isConfigOpen: true, shouldPromptContinue, configTab }),
             setConfigDialogOpen: (isConfigOpen) => set({ isConfigOpen }),
             clearPromptContinue: () => set({ shouldPromptContinue: false }),
         }),
         {
-            name: CONFIG_STORE_KEY,
-            partialize: (state) => ({ config: state.config, webdav: state.webdav }),
+            name: `${CONFIG_STORE_KEY}:${encodeURIComponent(USER_STORAGE_SCOPE)}`,
+            partialize: (state) => ({ config: state.config, webdav: state.webdav, serverSync: state.serverSync }),
             merge: (persisted, current) => {
                 const persistedState = (persisted || {}) as Partial<ConfigStore>;
                 const persistedConfig = (persistedState.config || {}) as Partial<AiConfig>;
                 const persistedWebdav = (persistedState.webdav || {}) as Partial<WebdavSyncConfig>;
+                const persistedServerSync = (persistedState.serverSync || {}) as Partial<ServerSyncConfig>;
                 const config = { ...defaultConfig, ...persistedConfig };
                 if (!Array.isArray(persistedConfig.channels)) config.channels = [];
                 const channels = normalizeChannels(config);
@@ -259,6 +286,7 @@ export const useConfigStore = create<ConfigStore>()(
                 return {
                     ...current,
                     webdav: { ...defaultWebdavSyncConfig, ...persistedWebdav },
+                    serverSync: { ...defaultServerSyncConfig, ...persistedServerSync },
                     config: {
                         ...config,
                         channelMode: "local",
@@ -284,6 +312,8 @@ export const useConfigStore = create<ConfigStore>()(
                         proxyUrl: config.proxyUrl || DEFAULT_LOCAL_PROXY_URL,
                         nodeRegenerateBehavior: config.nodeRegenerateBehavior === "overwrite" ? "overwrite" : "new-node",
                         autoFocusOnSelect: Boolean(config.autoFocusOnSelect),
+                        imagePlatformUrl: config.imagePlatformUrl || "",
+                        videoPlatformUrl: config.videoPlatformUrl || "",
                     },
                 };
             },

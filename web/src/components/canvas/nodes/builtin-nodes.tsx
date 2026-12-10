@@ -1,25 +1,30 @@
-import { FileText, Group, Image as ImageIcon, Music2, Settings2, Video } from "lucide-react";
+import { FileText, Group, Image as ImageIcon, Music2, Settings2, Table2, Video } from "lucide-react";
 
 import i18n from "@/i18n";
 
 import { NODE_SPECS } from "@/constant/canvas";
 import { registerNodeDefinitions } from "@/lib/canvas/node-registry";
+import { listDataToJson } from "@/lib/canvas/list-data";
+import { ListNodeContent, ListNodePanel } from "./list-node";
+import { webCardNodeDefinition } from "./web-card-node";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import type { CanvasNodeDefinition, CanvasNodeResource } from "@/types/canvas-plugin";
 
 // Extensible metadata for built-in nodes, reusing NODE_SPECS for size and initial metadata.
-// Rendering remains in canvas-node's internal renderer, so no Content component is provided.
+// Existing media nodes keep the internal renderer; list nodes provide their own content and panel.
 function builtinResource(node: CanvasNodeData): CanvasNodeResource | null {
     if (node.type === CanvasNodeType.Image && node.metadata?.content) return { kind: "image", url: node.metadata.content };
     if (node.type === CanvasNodeType.Video && node.metadata?.content) return { kind: "video", url: node.metadata.content };
     if (node.type === CanvasNodeType.Audio && node.metadata?.content) return { kind: "audio", url: node.metadata.content };
     if (node.type === CanvasNodeType.Text && (node.metadata?.content || node.metadata?.prompt)) return { kind: "text", text: node.metadata.content || node.metadata.prompt };
+    if (node.type === CanvasNodeType.List && node.metadata?.listData) return { kind: "text", text: listDataToJson(node.metadata.listData) };
     return null;
 }
 
 const iconClass = "size-4";
 
 const BUILTIN_DEFINITIONS: CanvasNodeDefinition[] = [
+    { type: CanvasNodeType.List, title: i18n.t("canvas.nodeTypes.list"), icon: <Table2 className={iconClass} />, Content: ListNodeContent, Panel: ListNodePanel, autoOpenPanel: true, showInCreateMenu: false, resource: builtinResource },
     { type: CanvasNodeType.Text, title: i18n.t("assets.kinds.text"), icon: <FileText className={iconClass} />, minimapColor: undefined, resource: builtinResource },
     { type: CanvasNodeType.Image, title: i18n.t("assets.kinds.image"), icon: <ImageIcon className={iconClass} />, minimapColor: "#10b981", keepAspectRatio: (node: CanvasNodeData) => !node.metadata?.freeResize, resource: builtinResource },
     { type: CanvasNodeType.Video, title: i18n.t("assets.kinds.video"), icon: <Video className={iconClass} />, minimapColor: "#f97316", keepAspectRatio: () => true, resource: builtinResource },
@@ -35,5 +40,5 @@ let registered = false;
 export function registerBuiltinNodes() {
     if (registered) return;
     registered = true;
-    registerNodeDefinitions(BUILTIN_DEFINITIONS, "builtin");
+    registerNodeDefinitions([...BUILTIN_DEFINITIONS, webCardNodeDefinition], "builtin");
 }

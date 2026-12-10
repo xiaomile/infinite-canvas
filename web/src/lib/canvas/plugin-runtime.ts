@@ -1,6 +1,7 @@
 import React from "react";
 
 import { emitCanvasEvent, onCanvasEvent } from "@/lib/canvas/canvas-event-bus";
+import { registerFileImporter } from "@/lib/canvas/plugin-file-importers";
 import type { CanvasPluginApp } from "@/types/canvas-plugin";
 
 // Remote plugins obtain the host React instance through this runtime to avoid multiple React copies.
@@ -32,6 +33,7 @@ export function getPluginRuntime(): PluginRuntime {
             jsx: React.createElement,
             Fragment: React.Fragment,
             injectCSS,
+            registerFileImporter,
             version: typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "dev",
             emit: emitCanvasEvent,
             on: onCanvasEvent,

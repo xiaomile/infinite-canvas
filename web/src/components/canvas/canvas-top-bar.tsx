@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, Bot, Download, Home, Images, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Trash2, Undo2, Upload } from "lucide-react";
+import { BookOpen, Bot, Download, Home, Images, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Tags, Trash2, Undo2, Upload } from "lucide-react";
 import { Button, Dropdown, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -26,6 +26,8 @@ export function CanvasTopBar({
     onExportProject,
     onImportImage,
     onOpenPlugins,
+    brandStatus,
+    onOpenBrand,
     onUndo,
     onRedo,
     agentOpen,
@@ -48,6 +50,8 @@ export function CanvasTopBar({
     onExportProject: () => void;
     onImportImage: () => void;
     onOpenPlugins: () => void;
+    brandStatus: string;
+    onOpenBrand: () => void;
     onUndo: () => void;
     onRedo: () => void;
     agentOpen: boolean;
@@ -135,6 +139,12 @@ export function CanvasTopBar({
                             </button>
                         )}
                     </div>
+                    <Tooltip title={brandStatus}>
+                        <button type="button" className="flex shrink-0 items-center gap-1 rounded px-2 py-1 text-sm hover:bg-black/5 dark:hover:bg-white/10" onClick={onOpenBrand} aria-label={brandStatus}>
+                            <Tags className="size-4" />
+                            <span className="hidden sm:inline">{brandStatus}</span>
+                        </button>
+                    </Tooltip>
                     <CompactAgentStatus status={compactAgentStatus} onClick={onToggleAgent} />
                 </div>
 

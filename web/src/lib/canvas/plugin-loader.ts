@@ -25,24 +25,53 @@ async function evaluatePluginSource(source: string): Promise<CanvasPlugin> {
 function assertPlugin(plugin: unknown): asserts plugin is CanvasPlugin {
     const value = plugin as Partial<CanvasPlugin> | null;
     if (!value || typeof value !== "object") throw new Error(i18n.t("canvas.pluginErrors.invalidExport"));
-    if (!value.id || !Array.isArray(value.nodes) || !value.nodes.length) throw new Error(i18n.t("canvas.pluginErrors.missingFields"));
+    if (!value.id || !Array.isArray(value.nodes) || (!value.nodes.length && typeof value.setup !== "function")) throw new Error(i18n.t("canvas.pluginErrors.missingFields"));
 }
 
 export function activatePlugin(plugin: CanvasPlugin) {
-    registerNodeDefinitions(plugin.nodes, plugin.id);
+    deactivatePlugin(plugin.id);
     const runtime = getPluginRuntime();
     const disposers: Array<() => void> = [];
-    // Inject declared styles when enabled and remove them when disabled or uninstalled.
-    if (plugin.css) disposers.push(runtime.injectCSS(plugin.css, plugin.id));
-    const cleanup = plugin.setup?.(runtime);
-    if (typeof cleanup === "function") disposers.push(cleanup);
-    if (disposers.length) cleanups.set(plugin.id, () => disposers.forEach((dispose) => dispose()));
+    let disposed = false;
+    const collect = (dispose: () => void) => {
+        disposers.push(dispose);
+        return dispose;
+    };
+    const app: typeof runtime = {
+        ...runtime,
+        registerFileImporter: (importer) => disposed ? () => {} : collect(runtime.registerFileImporter({ ...importer, id: `${plugin.id}:${importer.id}` })),
+        injectCSS: (css, key) => disposed ? () => {} : collect(runtime.injectCSS(css, key ? `${plugin.id}:${key}` : undefined)),
+    };
+    cleanups.set(plugin.id, () => {
+        if (disposed) return;
+        disposed = true;
+        for (const dispose of disposers.reverse()) {
+            try {
+                dispose();
+            } catch (error) {
+                console.error(`[plugin] Failed to clean up: ${plugin.id}`, error);
+            }
+        }
+    });
+    try {
+        registerNodeDefinitions(plugin.nodes, plugin.id);
+        if (plugin.css) collect(runtime.injectCSS(plugin.css, plugin.id));
+        const cleanup = plugin.setup?.(app);
+        if (typeof cleanup === "function") collect(cleanup);
+    } catch (error) {
+        deactivatePlugin(plugin.id);
+        throw error;
+    }
 }
 
 export function deactivatePlugin(pluginId: string) {
-    cleanups.get(pluginId)?.();
+    const cleanup = cleanups.get(pluginId);
     cleanups.delete(pluginId);
-    unregisterPluginNodes(pluginId);
+    try {
+        cleanup?.();
+    } finally {
+        unregisterPluginNodes(pluginId);
+    }
 }
 
 async function fetchPluginSource(url: string) {
@@ -117,7 +146,7 @@ export async function ensurePluginsLoaded() {
 async function loadLocalPlugins() {
     let urls: unknown;
     try {
-        const response = await fetch("/plugins/index.json");
+        const response = await fetch(`${import.meta.env.BASE_URL}plugins/index.json`);
         if (!response.ok) return;
         urls = await response.json();
     } catch {

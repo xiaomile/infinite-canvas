@@ -1,3 +1,14 @@
+import type { WebCardData } from "@/lib/canvas/web-card";
+import type { AiConfig } from "@/stores/use-config-store";
+import type { NodeGenerationContext } from "@/components/canvas/canvas-node-generation";
+
+export type CanvasGenerationSnapshot = {
+    mode: CanvasGenerationMode;
+    config: Pick<AiConfig, "model" | "quality" | "size" | "background" | "count" | "systemPrompt" | "reasoningEffort" | "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions" | "videoSeconds" | "vquality" | "videoGenerateAudio" | "videoWatermark" | "videoMode">;
+    context: NodeGenerationContext;
+};
+export type CanvasListSource = { batchId: string; listNodeId: string; rowId: string; rowNumber: number; fileName: string; sheetName: string; configNodeId: string };
+
 export type Position = {
     x: number;
     y: number;
@@ -16,6 +27,7 @@ export enum CanvasNodeType {
     Video = "video",
     Audio = "audio",
     Group = "group",
+    List = "list",
 }
 
 // Node types are open strings: built-ins use CanvasNodeType and plugins use "<pluginId>:<name>".
@@ -35,6 +47,7 @@ export type CanvasNodeImage = {
     naturalHeight: number;
     bytes: number;
     mimeType: string;
+    generationId?: string;
 };
 
 export type CanvasNodeText = {
@@ -44,7 +57,30 @@ export type CanvasNodeText = {
     content: string;
 };
 
+export type CanvasListValue = string | number | boolean | null;
+export type CanvasListRow = { id: string; rowNumber: number; values: Record<string, CanvasListValue> };
+export type CanvasListData = { fileName: string; sheetName: string; columns: string[]; rows: CanvasListRow[] };
+
+export type CanvasListBatchRow = {
+    rowId: string;
+    rowNumber: number;
+    status: "pending" | "running" | "success" | "error" | "stopped";
+    resultNodeIds: string[];
+    errorDetails?: string;
+};
+export type CanvasListBatch = {
+    id: string;
+    configNodeId: string;
+    status: "running" | "stopping" | "completed" | "stopped" | "interrupted";
+    rows: CanvasListBatchRow[];
+};
+
 export type CanvasNodeMetadata = {
+    webCard?: WebCardData;
+    listSource?: CanvasListSource;
+    generationSnapshot?: CanvasGenerationSnapshot;
+    listData?: CanvasListData;
+    listBatch?: CanvasListBatch;
     content?: string;
     composerContent?: string;
     prompt?: string;
@@ -77,6 +113,7 @@ export type CanvasNodeMetadata = {
     freeResize?: boolean;
     images?: CanvasNodeImage[];
     primaryImageId?: string;
+    generationId?: string;
     storageKey?: string;
     mimeType?: string;
     bytes?: number;

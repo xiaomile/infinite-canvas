@@ -2,7 +2,9 @@ import axios from "axios";
 
 import i18n from "@/i18n";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
-import { normalizePluginImages, runModelPlugin } from "./model-plugin";
+import { normalizePluginImages, requireBrandJobSession, runModelPlugin } from "./model-plugin";
+import type { BrandContext } from "./brand-profile";
+import type { ServerAccount } from "@/stores/use-user-store";
 import { nanoid } from "nanoid";
 import { dataUrlToFile } from "@/lib/image-utils";
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
@@ -96,6 +98,7 @@ type GeminiPayload = {
 };
 type GeminiStreamState = { buffer: string; text: string; toolCalls: ResponseToolCall[]; error?: string };
 type RequestOptions = { signal?: AbortSignal };
+type ImageRequestOptions = RequestOptions & { brandContext?: BrandContext; brandAccount?: ServerAccount | null };
 
 const IMAGE_QUALITY_VALUES = ["low", "medium", "high", "xhigh", "max"];
 const DEFAULT_IMAGE_SHORT_SIDE = 1024;
@@ -691,10 +694,21 @@ function parseGeminiImagePayload(payload: GeminiPayload) {
     return images;
 }
 
-export async function requestGeneration(config: AiConfig, prompt: string, options?: RequestOptions) {
+export function validateBrandImageGeneration(config: AiConfig, account: ServerAccount | null) {
+    const model = config.model || config.imageModel;
+    requireBrandJobSession(resolveModelRequestConfig(config, model), resolveModelScript(config, model), account);
+}
+
+function resolveImageScript(config: AiConfig, requestConfig: AiConfig, options?: ImageRequestOptions) {
+    const script = resolveModelScript(config, config.model || config.imageModel);
+    if (options?.brandContext && !script) requireBrandJobSession(requestConfig, script, options.brandAccount);
+    return script;
+}
+
+export async function requestGeneration(config: AiConfig, prompt: string, options?: ImageRequestOptions) {
     const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
     const n = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
-    const script = resolveModelScript(config, config.model || config.imageModel);
+    const script = resolveImageScript(config, requestConfig, options);
     if (script) {
         const quality = normalizeQuality(config.quality);
         const requestSize = resolveRequestSize(config.size);
@@ -707,9 +721,11 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
                 prompt: withSystemPrompt(requestConfig, prompt),
                 images: [],
                 params: { size: requestSize, resolution: inferMediaScale(config.size), quality, count: n, ...(background ? { background } : {}) },
+                brandContext: options?.brandContext,
+                brandAccount: options?.brandAccount,
                 signal: options?.signal,
             });
-            return normalizePluginImages(result).map((dataUrl) => ({ id: nanoid(), dataUrl }));
+            return normalizePluginImages(result).map((item) => ({ id: nanoid(), dataUrl: item.dataUrl, generationId: item.generationId }));
         } catch (error) {
             throw new Error(readAxiosError(error, apiText("requestFailed")));
         }
@@ -751,11 +767,11 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     }
 }
 
-export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], options?: RequestOptions) {
+export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], options?: ImageRequestOptions) {
     const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
     const n = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     const requestPrompt = buildImageReferencePromptText(prompt, references);
-    const script = resolveModelScript(config, config.model || config.imageModel);
+    const script = resolveImageScript(config, requestConfig, options);
     if (script) {
         const quality = normalizeQuality(config.quality);
         const requestSize = resolveRequestSize(config.size);
@@ -769,9 +785,11 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
                 prompt: withSystemPrompt(requestConfig, requestPrompt),
                 images: refs,
                 params: { size: requestSize, resolution: inferMediaScale(config.size), quality, count: n, ...(background ? { background } : {}) },
+                brandContext: options?.brandContext,
+                brandAccount: options?.brandAccount,
                 signal: options?.signal,
             });
-            return normalizePluginImages(result).map((dataUrl) => ({ id: nanoid(), dataUrl }));
+            return normalizePluginImages(result).map((item) => ({ id: nanoid(), dataUrl: item.dataUrl, generationId: item.generationId }));
         } catch (error) {
             throw new Error(readAxiosError(error, apiText("requestFailed")));
         }

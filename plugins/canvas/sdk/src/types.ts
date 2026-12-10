@@ -17,15 +17,20 @@ export type Position = { x: number; y: number };
 export type ViewportTransform = { x: number; y: number; k: number };
 
 // 内置节点类型;插件节点建议用 "<pluginId>:<name>"。放开为字符串以便扩展。
-export type CanvasBuiltinNodeType = "image" | "text" | "config" | "video" | "audio" | "group";
+export type CanvasBuiltinNodeType = "image" | "text" | "config" | "video" | "audio" | "group" | "list";
 export type CanvasNodeTypeId = CanvasBuiltinNodeType | (string & {});
 
 export type CanvasNodeStatus = "idle" | "success" | "loading" | "error";
 export type CanvasGenerationMode = "text" | "image" | "video" | "audio";
 export type CanvasImageGenerationType = "generation" | "edit";
 
+export type CanvasListValue = string | number | boolean | null;
+export type CanvasListRow = { id: string; rowNumber: number; values: Record<string, CanvasListValue> };
+export type CanvasListData = { fileName: string; sheetName: string; columns: string[]; rows: CanvasListRow[] };
+
 // 节点 metadata 是扁平可选字段袋;插件自定义字段可直接写入(内容惯例放 content)。
 export type CanvasNodeMetadata = {
+    listData?: CanvasListData;
     content?: string;
     composerContent?: string;
     prompt?: string;
@@ -300,9 +305,25 @@ export type CanvasNodeDefinition = {
 // 插件运行时与插件包
 // ---------------------------------------------------------------------------
 
+export type CanvasFileImportContext = {
+    position: Position;
+    signal: AbortSignal;
+    ui: {
+        select: (options: { title: string; options: { value: string; label: string }[] }) => Promise<string | null>;
+        warning: (message: string) => void;
+    };
+};
+
+export type CanvasFileImporter = {
+    id: string;
+    extensions: string[];
+    import: (file: File, context: CanvasFileImportContext) => Promise<CanvasAgentOp[] | null>;
+};
+
 // 插件启动时(setup)可访问的应用能力
 export type CanvasPluginApp = {
     version: string;
+    registerFileImporter: (importer: CanvasFileImporter) => () => void;
     emit: (event: string, payload?: unknown) => void;
     on: (event: string, handler: (payload: unknown) => void) => () => void;
     // 注入插件样式,返回移除函数;传 key 时同 key 覆盖旧样式

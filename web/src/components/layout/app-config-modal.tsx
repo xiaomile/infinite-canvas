@@ -1,6 +1,6 @@
 import { App, Button, Form, Input, Modal, Progress, Radio, Select, Switch, Tabs } from "antd";
 import type { TFunction } from "i18next";
-import { Cloud, Download, Pencil, Plus, RefreshCw, Trash2, Upload, Wifi } from "lucide-react";
+import { Cloud, Download, HardDrive, Pencil, Plus, RefreshCw, Trash2, Upload, Wifi } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -12,7 +12,8 @@ import { ConfigPromptSources } from "@/components/layout/config-prompt-sources";
 import { ConfigLocalStorage } from "@/components/layout/config-local-storage";
 import type { AppLocale } from "@/i18n";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
-import { syncAppDataToWebdav, type AppSyncDomainKey, type AppSyncProgressEvent } from "@/services/app-sync";
+import { syncAppDataToServer, syncAppDataToWebdav, type AppSyncDomainKey, type AppSyncProgressEvent } from "@/services/app-sync";
+import { testServerConnection } from "@/services/server-sync";
 import { testWebdavConnection, WEBDAV_MANIFEST_FILE_NAME } from "@/services/webdav-sync";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaScaleOptions, parseVideoResolution } from "@/lib/media-size";
@@ -59,14 +60,21 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
     const [syncingWebdav, setSyncingWebdav] = useState(false);
     const [webdavSyncStatus, setWebdavSyncStatus] = useState("");
     const [webdavDomainProgress, setWebdavDomainProgress] = useState(createWebdavDomainProgress);
+    const [testingServer, setTestingServer] = useState(false);
+    const [syncingServer, setSyncingServer] = useState(false);
+    const [serverSyncStatus, setServerSyncStatus] = useState("");
+    const [serverDomainProgress, setServerDomainProgress] = useState(createWebdavDomainProgress);
     const config = useConfigStore((state) => state.config);
     const webdav = useConfigStore((state) => state.webdav);
+    const serverSync = useConfigStore((state) => state.serverSync);
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const updateWebdavConfig = useConfigStore((state) => state.updateWebdavConfig);
+    const updateServerSyncConfig = useConfigStore((state) => state.updateServerSyncConfig);
     const shouldPromptContinue = useConfigStore((state) => state.shouldPromptContinue);
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
     const clearPromptContinue = useConfigStore((state) => state.clearPromptContinue);
     const webdavReady = Boolean(webdav.url.trim());
+    const serverReady = Boolean(serverSync.url.trim());
     const editingChannel = config.channels.find((channel) => channel.id === editingChannelId) || null;
     const locale = i18n.resolvedLanguage as AppLocale;
     const imageResolutionOptions = mediaScaleOptions.map((value) => ({ value, label: value === "auto" ? t("settingsPanels.common.auto") : value.toUpperCase() }));
@@ -165,6 +173,56 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
         }
     };
 
+    const updateServerProgress = (event: AppSyncProgressEvent) => {
+        setServerSyncStatus(event.stage);
+        if (!event.domain) return;
+        setServerDomainProgress((current) => ({
+            ...current,
+            [event.domain as AppSyncDomainKey]: {
+                stage: event.stage,
+                current: event.current,
+                total: event.total,
+                status: event.status,
+            },
+        }));
+    };
+
+    const testServer = async () => {
+        if (!serverReady) {
+            message.error(t("config.serverSync.missingUrl"));
+            return;
+        }
+        setTestingServer(true);
+        try {
+            await testServerConnection(serverSync.url);
+            message.success(t("config.serverSync.available"));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : t("config.serverSync.testFailed"));
+        } finally {
+            setTestingServer(false);
+        }
+    };
+
+    const syncServer = async () => {
+        if (!serverReady) {
+            message.error(t("config.serverSync.missingUrl"));
+            return;
+        }
+        setSyncingServer(true);
+        setServerDomainProgress(createWebdavDomainProgress());
+        setServerSyncStatus(t("config.serverSync.preparing"));
+        try {
+            const result = await syncAppDataToServer(serverSync.url, updateServerProgress);
+            updateServerSyncConfig("lastSyncedAt", result.syncedAt);
+            message.success(t("config.serverSync.completed", { projects: result.projects, assets: result.assets, records: result.imageLogs + result.videoLogs, files: result.uploadedFiles, bytes: formatBytes(result.uploadedBytes) }));
+        } catch (error) {
+            setServerSyncStatus(error instanceof Error ? error.message : t("config.serverSync.failed"));
+            message.error(error instanceof Error ? error.message : t("config.serverSync.failed"));
+        } finally {
+            setSyncingServer(false);
+        }
+    };
+
     return (
         <>
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 pb-3 dark:border-stone-800">
@@ -232,6 +290,15 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                                             <ModelPicker config={config} value={config[group.modelKey]} onChange={(model) => updateConfig(group.modelKey, model)} capability={group.capability} fullWidth />
                                         </Form.Item>
                                     ))}
+                                </div>
+                                <div className="mb-2 text-sm font-semibold">{t("config.preferences.externalPlatforms")}</div>
+                                <div className="mb-4 grid gap-4 md:grid-cols-2">
+                                    <Form.Item label={t("config.preferences.imagePlatformUrl")} extra={t("config.preferences.externalPlatformUrlDescription")} className="mb-0">
+                                        <Input value={config.imagePlatformUrl} placeholder="https://…" onChange={(event) => updateConfig("imagePlatformUrl", event.target.value)} allowClear />
+                                    </Form.Item>
+                                    <Form.Item label={t("config.preferences.videoPlatformUrl")} extra={t("config.preferences.externalPlatformUrlDescription")} className="mb-0">
+                                        <Input value={config.videoPlatformUrl} placeholder="https://…" onChange={(event) => updateConfig("videoPlatformUrl", event.target.value)} allowClear />
+                                    </Form.Item>
                                 </div>
                                 <div className="mb-2 text-sm font-semibold">{t("config.preferences.generation")}</div>
                                 <div className="grid gap-4 md:grid-cols-4">
@@ -303,9 +370,34 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                     },
                     {
                         key: "webdav",
-                        label: "WebDAV",
+                        label: t("config.tabs.dataSync"),
                         children: (
                             <Form layout="vertical" requiredMark={false}>
+                                <section className="mb-4 rounded-lg border border-stone-200 p-3 dark:border-stone-800">
+                                    <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+                                        <div>
+                                            <div className="flex items-center gap-2 text-sm font-semibold">
+                                                <HardDrive className="size-4" />
+                                                {t("config.serverSync.title")}
+                                            </div>
+                                            <div className="mt-1 text-xs text-stone-500">{t("config.serverSync.description")}</div>
+                                        </div>
+                                        <div className="text-xs text-stone-500">{serverSync.lastSyncedAt ? t("config.serverSync.lastSynced", { time: formatWebdavTime(serverSync.lastSyncedAt, locale) }) : t("config.serverSync.neverSynced")}</div>
+                                    </div>
+                                    <Form.Item label={t("config.serverSync.url")} extra={t("config.serverSync.urlDescription")} className="mb-2">
+                                        <Input value={serverSync.url} placeholder="http://127.0.0.1:8000" onChange={(event) => updateServerSyncConfig("url", event.target.value)} />
+                                    </Form.Item>
+                                    <div className="mt-4 flex flex-wrap items-center gap-2">
+                                        <Button icon={<Wifi className="size-4" />} disabled={!serverReady || syncingServer} loading={testingServer} onClick={() => void testServer()}>
+                                            {t("config.serverSync.test")}
+                                        </Button>
+                                        <Button type="primary" icon={<RefreshCw className="size-4" />} disabled={!serverReady || testingServer} loading={syncingServer} onClick={() => void syncServer()}>
+                                            {t(syncingServer ? "config.serverSync.syncing" : "config.serverSync.syncNow")}
+                                        </Button>
+                                        {serverSyncStatus ? <span className="text-xs text-stone-500">{syncStageLabel(serverSyncStatus, t)}</span> : null}
+                                    </div>
+                                    {syncingServer || serverSyncStatus ? <WebdavProgressGrid progress={serverDomainProgress} t={t} /> : null}
+                                </section>
                                 <section className="rounded-lg border border-stone-200 p-3 dark:border-stone-800">
                                     <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
                                         <div>

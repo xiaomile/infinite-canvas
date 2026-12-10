@@ -2,7 +2,9 @@ import type { ComponentType, ReactNode } from "react";
 
 import type { CanvasAgentOp } from "@/lib/canvas/canvas-agent-ops";
 import type { CanvasTheme } from "@/lib/canvas-theme";
-import type { CanvasConnection, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
+import type { CanvasConnection, CanvasNodeData, CanvasNodeMetadata, Position } from "@/types/canvas";
+
+export type { CanvasListValue, CanvasListRow, CanvasListData } from "@/types/canvas";
 import type { CanvasResourceKind } from "@/lib/canvas/canvas-resource-references";
 
 // Resource emitted when a plugin node is consumed as an upstream input.
@@ -125,9 +127,25 @@ export type CanvasNodeDefinition = {
     onDoubleClick?: (ctx: CanvasNodeContext) => boolean; // Return true when handled.
 };
 
+export type CanvasFileImportContext = {
+    position: Position;
+    signal: AbortSignal;
+    ui: {
+        select: (options: { title: string; options: { value: string; label: string }[] }) => Promise<string | null>;
+        warning: (message: string) => void;
+    };
+};
+
+export type CanvasFileImporter = {
+    id: string;
+    extensions: string[];
+    import: (file: File, context: CanvasFileImportContext) => Promise<CanvasAgentOp[] | null>;
+};
+
 // Application capabilities available while a plugin starts.
 export type CanvasPluginApp = {
     version: string;
+    registerFileImporter: (importer: CanvasFileImporter) => () => void;
     emit: (event: string, payload?: unknown) => void;
     on: (event: string, handler: (payload: unknown) => void) => () => void;
     // Injects plugin styles and returns a cleanup function; the same key replaces previous styles.

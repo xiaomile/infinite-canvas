@@ -12,7 +12,7 @@ import NotFound from "@/pages/not-found";
 import PromptsPage from "@/pages/prompts";
 import VideoPage from "@/pages/video";
 
-export const router = createBrowserRouter([
+const routes = [
     {
         element: (
             <UserLayout>
@@ -32,4 +32,7 @@ export const router = createBrowserRouter([
         ],
     },
     { path: "*", element: <NotFound /> },
-]);
+];
+
+// 部署在子路径（如 VITE_BASE=/canvas/）时，路由需要带同名 basename。
+export const router = createBrowserRouter(routes, { basename: import.meta.env.BASE_URL });

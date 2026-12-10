@@ -34,6 +34,30 @@ export type ImageSplitPiece = {
     dataUrl: string;
 };
 
+export type ImageCompressFormat = "jpeg" | "webp";
+
+export type ImageCompressParams = {
+    quality: number; // 0-1
+    format: ImageCompressFormat;
+    maxLongEdge?: number; // 不传或 0 表示不缩放
+};
+
+export async function compressDataUrl(dataUrl: string, params: ImageCompressParams) {
+    const image = await loadImage(dataUrl);
+    const longEdge = Math.max(image.width, image.height);
+    const maxLongEdge = params.maxLongEdge && params.maxLongEdge > 0 ? params.maxLongEdge : 0;
+    const scale = maxLongEdge && maxLongEdge < longEdge ? maxLongEdge / longEdge : 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) return dataUrl;
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = "high";
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL(`image/${params.format}`, params.quality);
+}
+
 export async function cropDataUrl(dataUrl: string, crop?: ImageCropRect) {
     const image = await loadImage(dataUrl);
     if (crop) {

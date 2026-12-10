@@ -8,6 +8,8 @@
 type RuntimeConfig = {
     ANALYTICS_GA4_ID?: string; // GA4 measurement ID (G-XXXX)
     ANALYTICS_BAIDU_ID?: string; // Baidu Analytics site ID
+    CANVAS_SYNC_SERVER_URL?: string; // 本地服务器同步默认地址，可为相对路径（由 nginx 转发）
+    STSAT_BASE_URL?: string; // STSAT 用户认证服务地址
 };
 
 declare global {
@@ -27,3 +29,5 @@ function read(key: keyof RuntimeConfig, buildTime: string | undefined, fallback 
 
 export const ANALYTICS_GA4_ID = read("ANALYTICS_GA4_ID", import.meta.env.VITE_ANALYTICS_GA4_ID);
 export const ANALYTICS_BAIDU_ID = read("ANALYTICS_BAIDU_ID", import.meta.env.VITE_ANALYTICS_BAIDU_ID);
+export const CANVAS_SYNC_SERVER_URL = read("CANVAS_SYNC_SERVER_URL", import.meta.env.VITE_CANVAS_SYNC_SERVER_URL, "http://127.0.0.1:8000");
+export const STSAT_BASE_URL = read("STSAT_BASE_URL", import.meta.env.VITE_STSAT_BASE_URL);

@@ -10,6 +10,10 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 import type { CanvasNodeData } from "@/types/canvas";
+import { CONFIG_REFERENCE_PATTERN, listFieldToken } from "./canvas-list-references";
+export { CONFIG_REFERENCE_PATTERN } from "./canvas-list-references";
+
+type ComposerInput = NodeGenerationInput & { field?: string };
 
 type CanvasConfigComposerProps = {
     nodeId: string;
@@ -25,13 +29,11 @@ type CanvasConfigComposerProps = {
 
 type Token =
     | { type: "text"; value: string }
-    | { type: "reference"; nodeId: string };
+    | { type: "reference"; nodeId: string; field?: string };
 
 type MentionState = {
     query: string;
 };
-
-export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
 
 export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
@@ -42,13 +44,16 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
     const [activeIndex, setActiveIndex] = useState(0);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
     const tokens = useMemo(() => parseComposerTokens(value), [value]);
-    const referenceById = useMemo(() => new Map(inputs.map((input) => [input.nodeId, input])), [inputs]);
+    const referenceInputs = useMemo(() => [...inputs, ...inputs.flatMap((input) => input.type === "group" ? input.children.filter((child) => child.type === "list") : [])], [inputs]);
+    const referenceById = useMemo(() => new Map(referenceInputs.map((input) => [input.nodeId, input])), [referenceInputs]);
     const candidates = useMemo(() => {
         if (!mention) return [];
+        const options: ComposerInput[] = referenceInputs.flatMap((input): ComposerInput[] => input.type === "list"
+            ? [input, ...(input.listData?.columns || []).map((field) => ({ ...input, field }))]
+            : [input]);
         const query = (mention.query || "").trim().toLowerCase();
-        if (!query) return inputs;
-        return inputs.filter((input) => `${resourceLabel(input, inputs)} ${input.title} ${input.type === "group" ? "" : input.text || ""}`.toLowerCase().includes(query));
-    }, [inputs, mention]);
+        return options.filter((input) => `${resourceLabel(input, inputs)} ${input.title} ${input.field ?? ""} ${input.type === "group" ? "" : input.text || ""}`.toLowerCase().includes(query));
+    }, [inputs, referenceInputs, mention]);
 
     useEffect(() => {
         if (document.activeElement === editorRef.current) return;
@@ -61,7 +66,8 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
                 return;
             }
             const input = referenceById.get(token.nodeId);
-            if (input) editor.append(createReferenceChip(input, inputs, theme, setImagePreview));
+            if (input) editor.append(createReferenceChip({ ...input, field: token.field }, inputs, theme, setImagePreview));
+            else editor.append(document.createTextNode(token.field !== undefined ? listFieldToken(token.nodeId, token.field) : `@[node:${token.nodeId}]`));
         });
     }, [inputs, referenceById, theme, tokens]);
 
@@ -89,7 +95,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
         setActiveIndex(0);
     };
 
-    const insertReference = (input: NodeGenerationInput) => {
+    const insertReference = (input: ComposerInput) => {
         const editor = editorRef.current;
         if (!editor) return;
         removeActiveMention();
@@ -190,7 +196,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
 
 }
 
-function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inputs: NodeGenerationInput[]; allInputs: NodeGenerationInput[]; activeIndex: number; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onSelect: (input: NodeGenerationInput) => void }) {
+function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inputs: ComposerInput[]; allInputs: NodeGenerationInput[]; activeIndex: number; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onSelect: (input: ComposerInput) => void }) {
     const selectedRef = useRef(false);
     const activeItemRef = useRef<HTMLButtonElement | null>(null);
 
@@ -198,7 +204,7 @@ function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inpu
         activeItemRef.current?.scrollIntoView({ block: "nearest" });
     }, [activeIndex, inputs]);
 
-    const selectInput = (input: NodeGenerationInput) => {
+    const selectInput = (input: ComposerInput) => {
         if (selectedRef.current) return;
         selectedRef.current = true;
         onSelect(input);
@@ -208,7 +214,7 @@ function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inpu
         <div className="absolute left-2 top-[calc(100%+6px)] z-[90] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }}>
             {inputs.map((input, index) => (
                 <button
-                    key={input.nodeId}
+                    key={`${input.nodeId}:${input.field === undefined ? "node" : `field:${input.field}`}`}
                     ref={index === activeIndex ? activeItemRef : undefined}
                     type="button"
                     className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition"
@@ -221,7 +227,7 @@ function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inpu
                 >
                     <ResourcePreview input={input} />
                     <span className="min-w-0 flex-1">
-                        <span className="block font-medium">{resourceLabel(input, allInputs)}</span>
+                        <span className="block font-medium">{input.field !== undefined ? `${input.title} · ${input.field}` : resourceLabel(input, allInputs)}</span>
                         <span className="block truncate opacity-65">{input.type === "group" ? i18n.t("canvas.node.nodeCount", { count: input.children.length }) : input.text || input.title}</span>
                     </span>
                 </button>
@@ -242,10 +248,11 @@ function ResourcePreview({ input }: { input: NodeGenerationInput }) {
     );
 }
 
-function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationInput[], theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void) {
+function createReferenceChip(input: ComposerInput, inputs: NodeGenerationInput[], theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void) {
     const wrapper = document.createElement("span");
     wrapper.contentEditable = "false";
     wrapper.dataset.referenceNodeId = input.nodeId;
+    if (input.field !== undefined) wrapper.dataset.referenceField = input.field;
     wrapper.className = "mx-px inline-flex h-7 max-w-40 items-center justify-center overflow-hidden rounded-md border px-1 text-xs leading-none align-middle";
     Object.assign(wrapper.style, chipStyle(theme));
     if (input.type === "image" && input.image) {
@@ -264,7 +271,7 @@ function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationI
         wrapper.title = input.type === "group" ? input.title : input.text || input.title;
         const text = document.createElement("span");
         text.className = "block truncate";
-        text.textContent = input.type === "text" ? input.text || input.title : input.title;
+        text.textContent = input.field !== undefined ? `${input.title} · ${input.field}` : input.type === "text" ? input.text || input.title : input.title;
         wrapper.appendChild(text);
     }
     return wrapper;
@@ -280,7 +287,7 @@ function serializeNodes(nodes: NodeListOf<ChildNode>) {
         if (node.nodeType === Node.TEXT_NODE) result += node.textContent || "";
         if (!(node instanceof HTMLElement)) return;
         const nodeId = node.dataset.referenceNodeId;
-        if (nodeId) result += `@[node:${nodeId}]`;
+        if (nodeId) result += node.dataset.referenceField !== undefined ? listFieldToken(nodeId, node.dataset.referenceField) : `@[node:${nodeId}]`;
         else if (node.tagName === "BR") result += "\n";
         else result += serializeNodes(node.childNodes);
     });
@@ -362,7 +369,7 @@ function parseComposerTokens(value: string): Token[] {
     for (const match of value.matchAll(CONFIG_REFERENCE_PATTERN)) {
         if (match.index === undefined) continue;
         if (match.index > lastIndex) tokens.push({ type: "text", value: value.slice(lastIndex, match.index) });
-        tokens.push({ type: "reference", nodeId: match[1] });
+        tokens.push({ type: "reference", nodeId: match[1] || match[2], field: match[2] ? decodeURIComponent(match[3]) : undefined });
         lastIndex = match.index + match[0].length;
     }
     if (lastIndex < value.length) tokens.push({ type: "text", value: value.slice(lastIndex) });
@@ -372,6 +379,7 @@ function parseComposerTokens(value: string): Token[] {
 function resourceLabel(input: NodeGenerationInput, inputs: NodeGenerationInput[]) {
     const sameTypeInputs = inputs.filter((item) => item.type === input.type);
     const index = Math.max(0, sameTypeInputs.findIndex((item) => item.nodeId === input.nodeId));
+    if (input.type === "list") return i18n.t("canvas.composer.resources.list", { index: index + 1, defaultValue: "列表 {{index}}" });
     return i18n.t(`canvas.composer.resources.${input.type}`, { index: index + 1 });
 }
 

@@ -13,10 +13,15 @@ sanitize_id() {
 
 GA4_ID=$(sanitize_id "${ANALYTICS_GA4_ID:-}")
 BAIDU_ID=$(sanitize_id "${ANALYTICS_BAIDU_ID:-}")
+# 同步地址允许相对路径（如 /canvas-server），只去掉可能破坏 JS 字符串的引号和反斜杠。
+CANVAS_SYNC_SERVER_URL=$(printf '%s' "${CANVAS_SYNC_SERVER_URL:-}" | tr -d '"\\')
+STSAT_BASE_URL=$(printf '%s' "${STSAT_BASE_URL:-}" | tr -d '"\\')
 
 cat > /usr/share/nginx/html/config.js <<EOF
 window.__RUNTIME_CONFIG__ = {
   ANALYTICS_GA4_ID: "${GA4_ID}",
-  ANALYTICS_BAIDU_ID: "${BAIDU_ID}"
+  ANALYTICS_BAIDU_ID: "${BAIDU_ID}",
+  CANVAS_SYNC_SERVER_URL: "${CANVAS_SYNC_SERVER_URL}",
+  STSAT_BASE_URL: "${STSAT_BASE_URL}"
 };
 EOF
