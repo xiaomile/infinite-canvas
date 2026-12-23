@@ -14,6 +14,9 @@ import type { AppLocale } from "@/i18n";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
 import { syncAppDataToServer, syncAppDataToWebdav, type AppSyncDomainKey, type AppSyncProgressEvent } from "@/services/app-sync";
 import { testServerConnection } from "@/services/server-sync";
+import { saveSharedCanvasConfig } from "@/services/api/shared-canvas-config";
+import { STSAT_BASE_URL } from "@/constant/runtime-config";
+import { useUserStore } from "@/stores/use-user-store";
 import { testWebdavConnection, WEBDAV_MANIFEST_FILE_NAME } from "@/services/webdav-sync";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaScaleOptions, parseVideoResolution } from "@/lib/media-size";
@@ -65,6 +68,10 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
     const [serverSyncStatus, setServerSyncStatus] = useState("");
     const [serverDomainProgress, setServerDomainProgress] = useState(createWebdavDomainProgress);
     const config = useConfigStore((state) => state.config);
+    const isAdmin = useUserStore((state) => state.serverAccount?.role === "admin");
+    const sharedConfigLoaded = useConfigStore((state) => state.sharedConfigLoaded);
+    const applySharedConfig = useConfigStore((state) => state.applySharedConfig);
+    const [savingSharedConfig, setSavingSharedConfig] = useState(false);
     const webdav = useConfigStore((state) => state.webdav);
     const serverSync = useConfigStore((state) => state.serverSync);
     const updateConfig = useConfigStore((state) => state.updateConfig);
@@ -79,16 +86,32 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
     const locale = i18n.resolvedLanguage as AppLocale;
     const imageResolutionOptions = mediaScaleOptions.map((value) => ({ value, label: value === "auto" ? t("settingsPanels.common.auto") : value.toUpperCase() }));
     useEffect(() => setActiveTab(initialTab), [initialTab]);
-
-    const saveConfig = (nextConfig: AiConfig) => {
-        (Object.keys(nextConfig) as Array<keyof AiConfig>).forEach((key) => updateConfig(key, nextConfig[key]));
+    const saveSharedSettings = async () => {
+        if (!sharedConfigLoaded) return false;
+        setSavingSharedConfig(true);
+        try {
+            applySharedConfig(await saveSharedCanvasConfig(config));
+            message.success("共享配置已保存，所有用户重新加载后生效");
+            return true;
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "共享配置保存失败");
+            return false;
+        } finally {
+            setSavingSharedConfig(false);
+        }
     };
+    useEffect(() => {
+        if (STSAT_BASE_URL && !isAdmin && ["channels", "preferences"].includes(activeTab)) setActiveTab("local-proxy");
+    }, [activeTab, isAdmin]);
 
-    const finishConfig = () => {
-        const ready = config.channels.some((channel) => channel.baseUrl.trim() && channel.apiKey.trim() && channel.models.length);
+    const saveConfig = (nextConfig: AiConfig) => useConfigStore.setState({ config: nextConfig });
+
+    const finishConfig = async () => {
+        if (STSAT_BASE_URL && isAdmin && !(await saveSharedSettings())) return;
+        const ready = config.channels.some((channel) => channel.baseUrl.trim() && (channel.apiKey.trim() || channel.hasApiKey) && channel.models.length);
         setConfigDialogOpen(false);
         if (!ready) return;
-        message.success(t(shouldPromptContinue ? "config.savedContinue" : "config.saved"));
+        if (!STSAT_BASE_URL || !isAdmin || shouldPromptContinue) message.success(t(shouldPromptContinue ? "config.savedContinue" : "config.saved"));
         clearPromptContinue();
     };
 
@@ -225,23 +248,22 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
 
     return (
         <>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 pb-3 dark:border-stone-800">
-                <div className="text-xs text-stone-500">{t("config.fileSecurity")}</div>
-                <div className="flex gap-2">
-                    <Button icon={<Upload className="size-4" />} onClick={() => configInputRef.current?.click()}>
-                        {t("config.import")}
-                    </Button>
-                    <Button icon={<Download className="size-4" />} onClick={exportAppConfig}>
-                        {t("config.export")}
-                    </Button>
-                    <input ref={configInputRef} type="file" accept="application/json,.json" className="hidden" onChange={(event) => event.target.files?.[0] && void loadConfigFile(event.target.files[0])} />
+            {!STSAT_BASE_URL || isAdmin ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 pb-3 dark:border-stone-800">
+                    <div className="text-xs text-stone-500">{STSAT_BASE_URL ? "渠道和偏好修改后请保存共享配置；获取模型列表前也需保存。密钥仅保存在服务器。" : t("config.fileSecurity")}</div>
+                    <div className="flex gap-2">
+                        {STSAT_BASE_URL ? <Button type="primary" loading={savingSharedConfig} disabled={!sharedConfigLoaded} onClick={() => void saveSharedSettings()}>保存共享配置</Button> : null}
+                        <Button icon={<Upload className="size-4" />} disabled={Boolean(STSAT_BASE_URL && !sharedConfigLoaded)} onClick={() => configInputRef.current?.click()}>{t("config.import")}</Button>
+                        <Button icon={<Download className="size-4" />} onClick={exportAppConfig}>{t("config.export")}</Button>
+                        <input ref={configInputRef} type="file" accept="application/json,.json" className="hidden" onChange={(event) => event.target.files?.[0] && void loadConfigFile(event.target.files[0])} />
+                    </div>
                 </div>
-            </div>
+            ) : null}
             <Tabs
                 activeKey={activeTab}
                 onChange={(key) => setActiveTab(key as ConfigTabKey)}
                 items={[
-                    {
+                    ...(!STSAT_BASE_URL || isAdmin ? [{
                         key: "channels",
                         label: t("config.tabs.channels"),
                         children: (
@@ -272,13 +294,13 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                                 </div>
                             </div>
                         ),
-                    },
+                    }] : []),
                     {
                         key: "local-proxy",
                         label: t("config.tabs.localProxy"),
                         children: <ConfigLocalProxy />,
                     },
-                    {
+                    ...(!STSAT_BASE_URL || isAdmin ? [{
                         key: "preferences",
                         label: t("config.tabs.preferences"),
                         children: (
@@ -362,7 +384,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                                 </Form.Item>
                             </Form>
                         ),
-                    },
+                    }] : []),
                     {
                         key: "prompt-sources",
                         label: t("config.tabs.promptSources"),
@@ -446,12 +468,12 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
             />
             {showDoneButton ? (
                 <div className="mt-4 flex justify-end">
-                    <Button type="primary" onClick={finishConfig}>
+                    <Button type="primary" loading={savingSharedConfig} disabled={Boolean(STSAT_BASE_URL && isAdmin && !sharedConfigLoaded)} onClick={finishConfig}>
                         {t("common.done")}
                     </Button>
                 </div>
             ) : null}
-            <ChannelEditorDrawer open={Boolean(editingChannel)} channel={editingChannel} onSave={saveChannel} onClose={() => setEditingChannelId("")} />
+            <ChannelEditorDrawer open={Boolean(editingChannel) && (!STSAT_BASE_URL || isAdmin)} channel={editingChannel} onSave={saveChannel} onClose={() => setEditingChannelId("")} />
         </>
     );
 }
@@ -487,7 +509,7 @@ function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
         channels,
         models: modelOptionsFromChannels(channels),
         baseUrl: channels[0]?.baseUrl || config.baseUrl,
-        apiKey: channels[0]?.apiKey || config.apiKey,
+        apiKey: STSAT_BASE_URL ? "" : channels[0]?.apiKey || config.apiKey,
         apiFormat: channels[0]?.apiFormat || config.apiFormat,
     };
     return {

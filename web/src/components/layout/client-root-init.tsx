@@ -5,6 +5,7 @@ import { App } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { fetchCurrentUser } from "@/services/api/server-auth";
+import { fetchSharedCanvasConfig } from "@/services/api/shared-canvas-config";
 import { useConfigStore } from "@/stores/use-config-store";
 import { usePromptSourceScheduler } from "@/hooks/use-prompt-source-scheduler";
 import { STSAT_BASE_URL } from "@/constant/runtime-config";
@@ -35,7 +36,9 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
     }, []);
 
     useEffect(() => {
-        if (!sessionId || !STSAT_BASE_URL) return;
+        if (!STSAT_BASE_URL) return;
+        useConfigStore.setState({ sharedConfigLoaded: false });
+        if (!sessionId) return;
         let cancelled = false;
         const isCurrent = () => !cancelled && localStorage.getItem("canvas.server-session-id") === sessionId;
         void fetchCurrentUser(sessionId)
@@ -52,6 +55,13 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
                     role: result.role || "",
                     brand: result.brand || "",
                 }, sessionId, result.brandToken);
+                if (!isCurrent()) return;
+                try {
+                    const config = await fetchSharedCanvasConfig();
+                    if (isCurrent()) useConfigStore.getState().applySharedConfig(config);
+                } catch {
+                    if (isCurrent()) message.error("共享模型配置加载失败，请刷新后重试");
+                }
             })
             .catch(async (error) => {
                 if (!isCurrent()) return;
@@ -73,6 +83,10 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         searchParams.delete("apiKey");
         searchParams.delete("apikey");
         window.history.replaceState(null, "", `${window.location.pathname}${searchParams.size ? `?${searchParams}` : ""}${window.location.hash}`);
+        if (STSAT_BASE_URL && useUserStore.getState().serverAccount?.role !== "admin") {
+            message.warning("渠道只能由管理员配置");
+            return;
+        }
         const result = importChannelCredentials({ baseUrl, apiKey });
         openConfigDialog(false, "channels");
         if (result.status === "created") message.success(t("config.importedChannelCreated", { name: result.channelName }));

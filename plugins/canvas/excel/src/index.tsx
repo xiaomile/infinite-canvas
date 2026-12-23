@@ -1,5 +1,6 @@
 import { definePlugin } from "@topboth/plugin-sdk";
 import type { CanvasAgentOp, CanvasListData, CanvasListValue } from "@topboth/plugin-sdk";
+import { nanoid } from "nanoid";
 import * as XLSX from "xlsx";
 import type { CellObject, WorkBook } from "xlsx";
 
@@ -42,7 +43,7 @@ function parseExcelSheet(workbook: WorkBook, sheetName: string, fileName: string
             return [column, valueOf(cell)] as const;
         });
         if (entries.every(([, value]) => value === null)) continue;
-        rows.push({ id: crypto.randomUUID(), rowNumber: row + 1, values: Object.fromEntries(entries) });
+        rows.push({ id: nanoid(), rowNumber: row + 1, values: Object.fromEntries(entries) });
     }
     if (!rows.length) {
         const warning = missingFormulaCacheCount ? `${missingFormulaCache(missingFormulaCacheCount)} ` : "";
@@ -54,7 +55,7 @@ function parseExcelSheet(workbook: WorkBook, sheetName: string, fileName: string
 export default definePlugin({
     id: "excel",
     name: "Excel 导入",
-    version: "1.0.0",
+    version: "1.0.1",
     description: "将 Excel 工作表导入为画布列表节点",
     nodes: [],
     setup: (app) => app.registerFileImporter({
@@ -74,7 +75,7 @@ export default definePlugin({
             const { listData, missingFormulaCacheCount } = parseExcelSheet(workbook, sheetName, file.name);
             if (signal.aborted) return null;
             if (missingFormulaCacheCount) ui.warning(missingFormulaCache(missingFormulaCacheCount));
-            const id = crypto.randomUUID();
+            const id = nanoid();
             return [
                 { type: "add_node", id, nodeType: "list", title: file.name, position, metadata: { listData } },
                 { type: "select_nodes", ids: [id] },

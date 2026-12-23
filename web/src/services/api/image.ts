@@ -1,7 +1,10 @@
 import axios from "axios";
+import { STSAT_BASE_URL } from "@/constant/runtime-config";
+import { modelApiUrl, modelRequestHeaders, modelRequestUrl } from "./model-proxy";
+import { fetchSharedCanvasConfig } from "./shared-canvas-config";
 
 import i18n from "@/i18n";
-import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { normalizePluginImages, requireBrandJobSession, runModelPlugin } from "./model-plugin";
 import type { BrandContext } from "./brand-profile";
 import type { ServerAccount } from "@/stores/use-user-store";
@@ -314,14 +317,14 @@ function withSystemPrompt(config: AiConfig, prompt: string) {
 }
 
 function aiApiUrl(config: AiConfig, path: string) {
-    return buildApiUrl(config.baseUrl, path);
+    return modelApiUrl(config, path);
 }
 
 function aiHeaders(config: AiConfig, contentType?: string) {
-    return {
+    return modelRequestHeaders(config, {
         Authorization: `Bearer ${config.apiKey}`,
         ...(contentType ? { "Content-Type": contentType } : {}),
-    };
+    });
 }
 
 function geminiBaseUrl(config: Pick<AiConfig, "baseUrl">) {
@@ -334,17 +337,17 @@ function geminiModelName(model: string) {
     return model.trim().replace(/^models\//, "");
 }
 
-function geminiApiUrl(config: Pick<AiConfig, "baseUrl" | "model">, action?: "generateContent" | "streamGenerateContent") {
+function geminiApiUrl(config: Pick<AiConfig, "baseUrl" | "model" | "serverChannelId">, action?: "generateContent" | "streamGenerateContent") {
     const baseUrl = geminiBaseUrl(config);
-    if (!action) return withLocalProxy(`${baseUrl}/models`);
-    return withLocalProxy(`${baseUrl}/models/${encodeURIComponent(geminiModelName(config.model))}:${action}`);
+    if (!action) return modelRequestUrl(config, `${baseUrl}/models`);
+    return modelRequestUrl(config, `${baseUrl}/models/${encodeURIComponent(geminiModelName(config.model))}:${action}${action === "streamGenerateContent" ? "?alt=sse" : ""}`);
 }
 
-function geminiHeaders(config: Pick<AiConfig, "apiKey">) {
-    return {
+function geminiHeaders(config: Pick<AiConfig, "apiKey" | "serverChannelId">) {
+    return modelRequestHeaders(config, {
         "x-goog-api-key": config.apiKey,
         "Content-Type": "application/json",
-    };
+    });
 }
 
 function withSystemMessage<T extends ResponseInputMessage>(config: AiConfig, messages: T[]): ResponseInputMessage[] {
@@ -580,7 +583,7 @@ function toGeminiToolOptions(tools: ResponseFunctionTool[], toolChoice: ToolChoi
 }
 
 async function requestGeminiStreamingResponse(config: AiConfig, body: Record<string, unknown>, onDelta?: (text: string) => void, options?: RequestOptions): Promise<ToolResponseResult> {
-    const response = await fetch(`${geminiApiUrl(config, "streamGenerateContent")}?alt=sse`, {
+    const response = await fetch(geminiApiUrl(config, "streamGenerateContent"), {
         method: "POST",
         headers: geminiHeaders(config),
         body: JSON.stringify(body),
@@ -874,7 +877,7 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
     }
 }
 
-export async function fetchImageModels(config: Pick<AiConfig, "baseUrl" | "apiKey" | "apiFormat">) {
+export async function fetchImageModels(config: Pick<AiConfig, "baseUrl" | "apiKey" | "apiFormat" | "serverChannelId">) {
     try {
         if (config.apiFormat === "gemini") {
             const response = await axios.get<GeminiPayload>(geminiApiUrl({ ...defaultGeminiConfig, ...config }), { headers: geminiHeaders({ ...defaultGeminiConfig, ...config }) });
@@ -884,10 +887,10 @@ export async function fetchImageModels(config: Pick<AiConfig, "baseUrl" | "apiKe
                 .filter((id): id is string => Boolean(id))
                 .sort((a, b) => a.localeCompare(b));
         }
-        const response = await axios.get<{ data?: Array<{ id?: string }>; error?: { message?: string } }>(buildApiUrl(config.baseUrl, "/models"), {
-            headers: {
+        const response = await axios.get<{ data?: Array<{ id?: string }>; error?: { message?: string } }>(modelApiUrl(config, "/models"), {
+            headers: modelRequestHeaders(config, {
                 Authorization: `Bearer ${config.apiKey}`,
-            },
+            }),
         });
         return (response.data.data || [])
             .map((model) => model.id)
@@ -899,7 +902,12 @@ export async function fetchImageModels(config: Pick<AiConfig, "baseUrl" | "apiKe
 }
 
 export async function fetchChannelModels(channel: ModelChannel) {
-    return fetchImageModels({ baseUrl: channel.baseUrl, apiKey: channel.apiKey, apiFormat: channel.apiFormat });
+    if (STSAT_BASE_URL) {
+        const shared = await fetchSharedCanvasConfig();
+        const saved = shared.channels?.find((item) => item.id === channel.id);
+        if (!saved || saved.baseUrl !== channel.baseUrl.trim().replace(/\/+$/, "") || saved.apiFormat !== channel.apiFormat || !saved.hasApiKey || channel.apiKey.trim()) throw new Error("请先保存共享配置，再获取模型列表");
+    }
+    return fetchImageModels({ baseUrl: channel.baseUrl, apiKey: STSAT_BASE_URL ? "" : channel.apiKey, apiFormat: channel.apiFormat, serverChannelId: STSAT_BASE_URL ? channel.id : undefined });
 }
 
 const defaultGeminiConfig: Pick<AiConfig, "baseUrl" | "apiKey" | "apiFormat" | "model" | "systemPrompt"> = {

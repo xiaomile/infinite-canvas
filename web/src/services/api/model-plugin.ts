@@ -1,7 +1,8 @@
 import axios, { type AxiosRequestConfig } from "axios";
 
 import i18n from "@/i18n";
-import { buildApiUrl, withLocalProxy, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { isModelRequestTarget, isServerManagedModel, modelRequestHeaders, modelRequestUrl } from "./model-proxy";
 import { useUserStore, type ServerAccount } from "@/stores/use-user-store";
 import { requireBrandSession, type BrandContext } from "./brand-profile";
 import { normalizeServerUrl } from "./server-auth";
@@ -45,20 +46,36 @@ function pluginHeaders(extra?: Record<string, string>, hasJsonBody = false): Rec
 }
 
 function pluginUrl(config: AiConfig, path: string) {
-    if (/^https?:/i.test(path)) return withLocalProxy(path);
-    return buildApiUrl(config.baseUrl, path.startsWith("/") ? path : `/${path}`);
+    if (/^[a-z][a-z\d+.-]*:/i.test(path) || path.startsWith("//")) return path;
+    const base = config.baseUrl.trim().replace(/\/+$/, "");
+    return `${base.toLowerCase().endsWith("/v1") ? base : `${base}/v1`}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+function pluginRequestConfig(config: AiConfig, request: AxiosRequestConfig & { url: string }) {
+    const url = pluginUrl(config, request.url);
+    const isTarget = isModelRequestTarget(config, url);
+    const headers = axios.AxiosHeaders.from(request.headers).toJSON() as Record<string, string>;
+    if (!isTarget) {
+        for (const name of Object.keys(headers)) {
+            if (["authorization", "x-goog-api-key", "x-session-id"].includes(name.toLowerCase())) delete headers[name];
+        }
+    }
+    const target = axios.getUri({ ...request, baseURL: undefined, url });
+    return { ...request, baseURL: undefined, auth: isServerManagedModel(config) || !isTarget ? undefined : request.auth, params: undefined, url: modelRequestUrl(isTarget ? config : {}, target), headers: modelRequestHeaders(isTarget ? config : {}, headers) };
 }
 
 function createPluginHttp(config: AiConfig, options?: RequestOptions): PluginHttp {
     const run = async (method: "get" | "post", path: string, body: unknown, opts?: PluginHttpOptions) => {
         const isForm = typeof FormData !== "undefined" && body instanceof FormData;
         const response = await axios.request({
-            method,
-            url: pluginUrl(config, path),
-            data: method === "post" ? body : undefined,
-            params: opts?.params,
-            headers: pluginHeaders({ Authorization: `Bearer ${config.apiKey}`, ...opts?.headers }, method === "post" && !isForm && body !== undefined),
-            responseType: opts?.responseType || "json",
+            ...pluginRequestConfig(config, {
+                method,
+                url: path,
+                data: method === "post" ? body : undefined,
+                params: opts?.params,
+                headers: pluginHeaders({ Authorization: `Bearer ${config.apiKey}`, ...opts?.headers }, method === "post" && !isForm && body !== undefined),
+                responseType: opts?.responseType || "json",
+            }),
             signal: options?.signal,
         });
         return response.data;
@@ -73,7 +90,7 @@ function createPluginHttp(config: AiConfig, options?: RequestOptions): PluginHtt
 /** Raw request with no automatic auth header — the script controls method, url, headers, body entirely. */
 function createPluginRequest(config: AiConfig, options?: RequestOptions) {
     return async (requestConfig: AxiosRequestConfig & { url: string }) => {
-        const response = await axios.request({ ...requestConfig, url: pluginUrl(config, requestConfig.url), signal: options?.signal });
+        const response = await axios.request({ ...pluginRequestConfig(config, requestConfig), signal: options?.signal });
         return response.data;
     };
 }
@@ -168,7 +185,7 @@ export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<
             args.params || {},
             config.model,
             brandSession?.serverUrl ?? config.baseUrl,
-            config.apiKey,
+            isServerManagedModel(config) ? "" : config.apiKey,
             config.systemPrompt || "",
             config.reasoningEffort,
             http,
@@ -878,22 +895,21 @@ async function generateVideo({
   });
 
   return await poll(
-    () => request({
-      method: "get",
-      url: \`\${baseUrl}/v1beta/\${op.name}\`,
-      headers,
-    }),
-    (state) => {
+    async () => {
+      const state = await request({
+        method: "get",
+        url: \`\${baseUrl}/v1beta/\${op.name}\`,
+        headers,
+      });
       if (state.error) {
         throw new Error(state.error.message || "video generation failed");
       }
       if (!state.done) return null;
       const uri = state.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
       if (!uri) throw new Error("Gemini did not return a video URI");
-      if (uri.includes("key=")) return { url: uri };
-      const separator = uri.includes("?") ? "&" : "?";
-      return { url: uri + separator + "key=" + apiKey };
+      return await request({ method: "get", url: uri, headers, responseType: "blob" });
     },
+    (result) => result,
     { intervalMs: 5000, timeoutMs: 300000 },
   );
 }

@@ -4,7 +4,7 @@ import { persist } from "zustand/middleware";
 import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
-import { CANVAS_SYNC_SERVER_URL } from "@/constant/runtime-config";
+import { CANVAS_SYNC_SERVER_URL, STSAT_BASE_URL } from "@/constant/runtime-config";
 import { USER_STORAGE_SCOPE } from "@/lib/localforage-storage";
 
 export type ApiCallFormat = "openai" | "gemini";
@@ -22,11 +22,13 @@ export type ModelChannel = {
     name: string;
     baseUrl: string;
     apiKey: string;
+    hasApiKey?: boolean;
     apiFormat: ApiCallFormat;
     models: ChannelModel[];
 };
 
 export type AiConfig = {
+    serverChannelId?: string;
     channelMode: "remote" | "local";
     baseUrl: string;
     apiKey: string;
@@ -153,6 +155,8 @@ export const defaultServerSyncConfig: ServerSyncConfig = {
 
 type ConfigStore = {
     config: AiConfig;
+    sharedConfigLoaded: boolean;
+    applySharedConfig: (config: Partial<AiConfig>) => void;
     webdav: WebdavSyncConfig;
     serverSync: ServerSyncConfig;
     isConfigOpen: boolean;
@@ -227,13 +231,30 @@ export function resolveModelScript(config: AiConfig, value: string) {
 
 function isAiConfigReady(config: AiConfig, model: string) {
     const match = findChannelModel(config, model);
-    return Boolean(match && match.channel.baseUrl.trim() && match.channel.apiKey.trim());
+    return Boolean(match && match.channel.baseUrl.trim() && (STSAT_BASE_URL ? useConfigStore.getState().sharedConfigLoaded && match.channel.hasApiKey : match.channel.apiKey.trim()));
 }
 
 export const useConfigStore = create<ConfigStore>()(
     persist(
         (set, get) => ({
             config: defaultConfig,
+            sharedConfigLoaded: false,
+            applySharedConfig: (shared) => set((state) => {
+                const channels = (shared.channels || state.config.channels).map((channel) => createModelChannel({ ...channel, apiKey: "" }));
+                const config = { ...state.config, ...shared, channels, models: modelOptionsFromChannels(channels), proxyEnabled: state.config.proxyEnabled, proxyUrl: state.config.proxyUrl, apiKey: "", serverChannelId: undefined };
+                return {
+                    config: {
+                        ...config,
+                        imageModel: normalizeModelOptionValue(shared.imageModel || state.config.imageModel, channels),
+                        videoModel: normalizeModelOptionValue(shared.videoModel || state.config.videoModel, channels),
+                        textModel: normalizeModelOptionValue(shared.textModel || state.config.textModel, channels),
+                        audioModel: normalizeModelOptionValue(shared.audioModel || state.config.audioModel, channels),
+                        baseUrl: channels[0]?.baseUrl || config.baseUrl,
+                        apiFormat: channels[0]?.apiFormat || config.apiFormat,
+                    },
+                    sharedConfigLoaded: true,
+                };
+            }),
             webdav: defaultWebdavSyncConfig,
             serverSync: defaultServerSyncConfig,
             isConfigOpen: false,
@@ -273,10 +294,11 @@ export const useConfigStore = create<ConfigStore>()(
         }),
         {
             name: `${CONFIG_STORE_KEY}:${encodeURIComponent(USER_STORAGE_SCOPE)}`,
-            partialize: (state) => ({ config: state.config, webdav: state.webdav, serverSync: state.serverSync }),
+            partialize: (state) => ({ config: STSAT_BASE_URL ? { proxyEnabled: state.config.proxyEnabled, proxyUrl: state.config.proxyUrl } : state.config, webdav: state.webdav, serverSync: state.serverSync }),
             merge: (persisted, current) => {
                 const persistedState = (persisted || {}) as Partial<ConfigStore>;
-                const persistedConfig = (persistedState.config || {}) as Partial<AiConfig>;
+                const storedConfig = (persistedState.config || {}) as Partial<AiConfig>;
+                const persistedConfig: Partial<AiConfig> = STSAT_BASE_URL ? { proxyEnabled: storedConfig.proxyEnabled ?? defaultConfig.proxyEnabled, proxyUrl: storedConfig.proxyUrl ?? defaultConfig.proxyUrl } : storedConfig;
                 const persistedWebdav = (persistedState.webdav || {}) as Partial<WebdavSyncConfig>;
                 const persistedServerSync = (persistedState.serverSync || {}) as Partial<ServerSyncConfig>;
                 const config = { ...defaultConfig, ...persistedConfig };
@@ -348,6 +370,7 @@ export function createModelChannel(channel?: Partial<ModelChannel>): ModelChanne
         name: channel?.name?.trim() || i18n.t("config.channels.newName"),
         baseUrl: channel?.baseUrl?.trim() || defaultBaseUrlForApiFormat(apiFormat),
         apiKey: channel?.apiKey || "",
+        hasApiKey: channel?.hasApiKey,
         apiFormat,
         models: normalizeChannelModels(channel?.models),
     };
@@ -471,7 +494,8 @@ export function resolveModelRequestConfig(config: AiConfig, value: string) {
         ...config,
         model: modelOptionName(value || config.model),
         baseUrl: channel.baseUrl,
-        apiKey: channel.apiKey,
+        apiKey: STSAT_BASE_URL ? "" : channel.apiKey,
+        serverChannelId: STSAT_BASE_URL ? channel.id : undefined,
         apiFormat: channel.apiFormat,
     };
 }

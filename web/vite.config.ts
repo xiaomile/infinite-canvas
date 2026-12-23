@@ -40,6 +40,9 @@ function localPluginsManifest(): Plugin {
 
 export default defineConfig({
     base: process.env.VITE_BASE || "/",
+    server: {
+        allowedHosts: ["aiphoto.topboth.com"],
+    },
     plugins: [react(), localPluginsManifest()],
     resolve: {
         alias: {
