@@ -4,7 +4,7 @@
         {
             "id": "excel",
             "name": "Excel 导入",
-            "version": "1.0.0",
+            "version": "1.0.1",
             "description": "将 Excel 工作表导入为画布列表节点",
             "icon": "XLS",
             "entry": "excel.js"
